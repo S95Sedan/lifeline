@@ -32,6 +32,9 @@ public:
         parsed_=parsed;result_=parsed.command==-1?-4:parsed.command;result_read_=false;return true;
     }
     std::int32_t result()const{return result_;}
+    // The automatic actor receiver observes this same latch without calling
+    // 597/598. Mark its read, preserving visibility to other same-frame readers.
+    void observe_result(){if(result_!=-1)result_read_=true;}
     // Record once per decoder result, including rejected word hypotheses.
     // 1c800c excludes the 10000 sentinel and results without a word sequence.
     void score(std::uint16_t value,bool has_words=true){

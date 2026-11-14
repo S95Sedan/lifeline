@@ -32,6 +32,9 @@ public:
     bool turning(unsigned axis)const{return turns_.at(axis).active;}
     math::Vector4 next_position()const;
     void advance();
+    // Pursuit takes ownership without discarding the retained turn velocities.
+    void begin_pursuit(float maximum_step){moving_=false;turns_[1].active=false;for(auto& turn:turns_)turn.limit=maximum_step;}
+    bool advance_pursuit(math::Vector4 target,float maximum_step,float heading_offset,float radius_squared);
     math::Matrix4 matrix()const;
     math::Matrix4 cylindrical_matrix()const;
 };

@@ -11,6 +11,7 @@
 #include "game/action_table.hpp"
 #include <array>
 #include <optional>
+#include <iosfwd>
 
 namespace lifeline::script {
 class Sound;
@@ -147,11 +148,14 @@ private:
     // No consumer has been identified in the recovered actor update path.
     bool actor_script_option_=false;
     bool automatic_commands_=false,advance_route_pending_=false,endpoint_events_=true;
+    bool command_input_observed_=false;
     int command_input_=-1,previous_action_mode_=0,deferred_command_=-1,endpoint_event_base_=0;
     std::array<std::int32_t,4> actor_values_{};
     std::array<float,16> actor_data_{}; // Process +7fb0, actor instance +30.
     std::function<void(State*)> command_owner_;
     bool displacement_suppressed_=false,root_pose_disabled_=false;
+    void begin_navigation(math::Vector4 target,float turn_limit,float heading_offset);
+    void move_actor_to(math::Vector4 target,float speed);
     std::optional<math::Vector4> navigation_target_;
     math::Vector4 navigation_origin_{};
     std::optional<float> ground_height_;
@@ -308,6 +312,8 @@ public:
     // finishes. A same-clip restart is applied when the owning view closes.
     void hold_completed_object_animation(unsigned object,bool hold);
     std::optional<unsigned> update_commands(bool command_running);
+    bool command_input_observed()const{return command_input_observed_;}
+    void write_movement_trace(std::ostream&)const;
     void camera_eye(std::function<math::Vector4()> value){camera_eye_=std::move(value);}
     std::span<const math::Matrix4> current_pose()const{return current_pose_;}
     bool actor_visible()const{return actor_visible_;}

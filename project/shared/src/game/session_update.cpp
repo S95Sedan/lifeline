@@ -42,7 +42,9 @@ void GameSession::advance(){
         const bool preserve_eyes=objects_.actor_expression().preserve_eyes;
         objects_.actor_expression()=*face;objects_.actor_expression().preserve_eyes=preserve_eyes;
     }
-    if(const auto event=objects_.update_commands(process_->active(23)))process_->dispatch_command(*event);
+    const auto actor_event=objects_.update_commands(process_->active(23));
+    if(objects_.command_input_observed())speech_.observe_result();
+    if(actor_event)process_->dispatch_command(*actor_event);
     process_->advance();
     // Apply an alternate entrance's direction once its route is installed,
     // before root motion advances. Otherwise the authored main-passage yaw
@@ -236,5 +238,6 @@ void GameSession::advance(){
             active_scene_=next;
         }
     }
+    if(frame_%3==0)trace_movement("tick");
 }
 }

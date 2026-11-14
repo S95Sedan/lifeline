@@ -240,6 +240,13 @@ script::Bindings GameSession::create_bindings(){
         // 12e850 selects the same AT data for actor navigation and service 8091.
         objects_.navigation_grid(*bytes);collision_.grid().load(*bytes);return script::Reply{};
     }});
+    if(movement_trace_enabled())for(const unsigned opcode:{402u,403u,405u,406u,407u,408u,409u,412u,413u,421u,422u,423u,424u,426u,427u,428u,432u,433u,434u,435u,436u,437u,438u,439u,440u,442u,443u,450u,452u,453u,454u,455u,456u,466u,468u,469u,472u,473u,474u,475u,476u,481u,482u,599u,600u,715u,716u}){
+        auto found=bindings.find(opcode);if(found==bindings.end())continue;
+        auto original=found->second.invoke;
+        found->second.invoke=[this,original=std::move(original)](const script::Invocation& call){
+            trace_movement("before",&call);auto reply=original(call);trace_movement("after",&call);return reply;
+        };
+    }
     return bindings;
 }
 }
@@ -283,12 +290,12 @@ bool GameSession::panel_direction(int action){
 bool GameSession::respond(const std::string& text){
     if(!listening())return false;release_save_return_location();auto parsed=context_.grammar().parse(text);
     if(context_.name().starts_with("os_btl")){pending_battle_speech_.push_back(std::move(parsed));return true;}
-    return speech_.submit(parsed);
+    const bool submitted=speech_.submit(parsed);if(submitted)trace_movement("recognized");return submitted;
 }
 bool GameSession::respond(std::span<const std::string> words){
     if(!listening())return false;release_save_return_location();auto parsed=context_.grammar().parse(words);
     if(context_.name().starts_with("os_btl")){pending_battle_speech_.push_back(std::move(parsed));return true;}
-    return speech_.submit(parsed);
+    const bool submitted=speech_.submit(parsed);if(submitted)trace_movement("recognized");return submitted;
 }
 }
 

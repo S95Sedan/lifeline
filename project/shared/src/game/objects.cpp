@@ -8,6 +8,21 @@
 #include <iostream>
 
 namespace lifeline::script {
+void Objects::write_movement_trace(std::ostream& out)const{
+    const auto p=actor_motion_.position,r=actor_motion_.rotation;
+    out<<" p="<<p.x<<','<<p.y<<','<<p.z<<" rot="<<r.x<<','<<r.y<<','<<r.z
+       <<" clip="<<actor_clip_<<" frame="<<(actor_cursor_?actor_cursor_->position():-1.f)
+       <<" speed="<<(actor_cursor_?actor_cursor_->speed():0.f)<<" loop="<<(actor_cursor_?actor_cursor_->mode():0)
+       <<" prior="<<(previous_cursor_?int(previous_clip_):-1)<<" blend="<<actor_blend_<<" blend_step="<<actor_blend_step_
+       <<" suppress="<<displacement_suppressed_<<" gain="<<actor_motion_.turn_gain()<<" accel="<<actor_motion_.turn_acceleration()
+       <<" direct="<<actor_motion_.moving()<<" yaw_control="<<actor_motion_.turning(1)<<" nav="<<navigation_target_.has_value();
+    if(navigation_target_)out<<" target="<<navigation_target_->x<<','<<navigation_target_->y<<','<<navigation_target_->z;
+    out<<" nav_limit="<<navigation_turn_limit_<<" nav_offset="<<navigation_heading_offset_<<" radius2="<<navigation_radius_squared_
+       <<" route="<<routes_.route()<<','<<routes_.point()<<','<<routes_.reverse()<<" queued="<<routes_.queued()
+       <<" route_target="<<route_target_.x<<','<<route_target_.y<<','<<route_target_.z
+       <<" mode="<<route_mode_<<" previous_mode="<<previous_action_mode_<<" pending="<<advance_route_pending_
+       <<" automatic="<<automatic_commands_<<" commands="<<actor_commands_enabled_<<" deferred="<<deferred_command_<<" input="<<command_input_;
+}
 namespace {
 math::Matrix4 inverse_affine(const math::Matrix4& matrix){
     const auto& c=matrix.columns;const auto bc=math::cross_xyz(c[1],c[2]);const float determinant=math::dot_xyz(c[0],bc);
@@ -17,6 +32,7 @@ math::Matrix4 inverse_affine(const math::Matrix4& matrix){
 }
 }
 std::optional<unsigned> Objects::update_commands(bool command_running){
+    command_input_observed_=false;
     if(!automatic_commands_)return {};
     // Doorway arrivals are idle, not a request to run the endpoint's next
     // automatic passage action. Release ownership on the next spoken command.
@@ -25,10 +41,14 @@ std::optional<unsigned> Objects::update_commands(bool command_running){
     previous_action_mode_=route_mode_;
     int event=-1;
     if(actor_commands_enabled_ && command_input_!=-1){
+        command_input_observed_=true;
         if(route_mode_==7)deferred_command_=command_input_;
         else event=actions_.event(route_mode_,routes_.segment(),command_input_);
     }
-    if(event!=-1){deferred_command_=-1;advance_route_pending_=false;return unsigned(event);}
+    // 12ea90..12eaa4 clears +144/+148/+13c, not the pending arrival at
+    // +138. Preserve it across command replacement; 12eb38 consumes it only
+    // after the selected action has finished.
+    if(event!=-1){deferred_command_=-1;return unsigned(event);}
     if(command_running)return {};
     if(advance_route_pending_){
         event=endpoint_events_?routes_.endpoint_event():-1;
@@ -74,7 +94,7 @@ void Objects::advance(){
     for(auto& object:slots_)if(object)object->transform.advance();
     advance_object_animations();
     for(auto& object:slots_)if(object)object->advance_skeleton();
-    actor_motion_.advance();if(!actor_cursor_){actor_pose_overrides_.clear();apply_actor_attachments(current_pose_);return;}
+    if(!actor_cursor_){actor_motion_.advance();actor_pose_overrides_.clear();apply_actor_attachments(current_pose_);return;}
     if(actor_clip_>=1000){
         const auto& frames=actor_playing_clip_->frames;
         if(!frames.empty()&&std::abs(frames.back().root_motion.y-frames.front().root_motion.y)>.01f)vertical_scene_handoff_=true;
@@ -88,11 +108,6 @@ void Objects::advance(){
         else if(ground_height_)actor_motion_.position.y=*ground_height_;
         navigation_origin_=actor_motion_.position;
         vertical_scene_handoff_=false;
-    }
-    if(navigation_target_){
-        const auto delta=*navigation_target_+actor_motion_.position*(-1);
-        if(delta.x*delta.x+delta.z*delta.z>=navigation_radius_squared_){auto& yaw=actor_motion_.rotation.y;const auto error=TransformMotion::angle(std::atan2(delta.x,delta.z)+navigation_heading_offset_-yaw);yaw=TransformMotion::angle(yaw+std::clamp(error*actor_motion_.turn_gain(),-navigation_turn_limit_,navigation_turn_limit_));}
-        else{actor_motion_.position.y=navigation_target_->y;navigation_target_.reset();}
     }
     const auto advance_root=[&](AnimationCursor& cursor,const SkeletalClip& animation){
         const auto sample=[&](float f){const int i=int(f);return animation.frame(i).root_motion*(1-(f-i))+animation.frame(i+1).root_motion*(f-i);};
@@ -115,7 +130,15 @@ void Objects::advance(){
         const auto step=math::transform(actor_motion_.matrix(),{delta.x,0,delta.z,0});
         actor_motion_.position=actor_motion_.position+step;
     }
-    if(navigation_target_&&actor_clip_<1000){
+    // Original frame order: animation/root translation (101f58), then the
+    // selected transform controller (102020). Pursuit excludes direct motion.
+    if(navigation_target_){
+        if(!actor_motion_.advance_pursuit(*navigation_target_,navigation_turn_limit_,navigation_heading_offset_,navigation_radius_squared_)){
+            if(!actor_motion_.turn_acceleration())actor_motion_.position.y=navigation_target_->y;
+            navigation_target_.reset();
+        }
+    }else actor_motion_.advance();
+    if(navigation_target_&&actor_clip_<1000&&!actor_motion_.turn_acceleration()){
         // Route height is continuous state, just like route X/Z. Ordinary
         // navigation follows its authored slope while scene animations retain
         // full control of their own vertical root motion.
@@ -133,6 +156,18 @@ void Objects::advance(){
     const auto world=actor_world();for(auto& bone:pose)bone=math::multiply(world,bone);
     gaze_.apply(*actor_,pose);current_pose_=std::move(pose);
     apply_actor_attachments(current_pose_);
+}
+void Objects::begin_navigation(math::Vector4 target,float turn_limit,float heading_offset){
+    actor_motion_.begin_pursuit(turn_limit);navigation_origin_=actor_motion_.position;
+    navigation_target_=target;ground_height_=target.y;
+    navigation_turn_limit_=turn_limit;navigation_heading_offset_=heading_offset;
+}
+void Objects::move_actor_to(math::Vector4 target,float speed){
+    const auto delta=target+actor_motion_.position*(-1);
+    actor_motion_.move_to(target,speed);
+    // 1d8adc preserves pursuit when an equal-endpoint move returns early.
+    if(math::dot_xyz(delta,delta)!=0)navigation_target_.reset();
+    ground_height_=target.y;
 }
 void Objects::apply_actor_attachments(std::span<const math::Matrix4> pose){
     for(auto& object:slots_)if(object){object->attached_world.reset();for(auto& node:object->nodes)node.attached_world.reset();}
@@ -658,13 +693,12 @@ Bindings Objects::bindings(){
     for(unsigned opcode:{472u,473u,475u})result.emplace(opcode,Binding{opcode==475?5u:4u,0,[this,opcode](const Invocation& c){
         for(float v:c.arguments)if(!std::isfinite(v))throw std::runtime_error("Invalid actor navigation argument");
         if(c.arguments[3]<0)throw std::runtime_error("Invalid navigation turn limit");
-        navigation_origin_=actor_motion_.position;navigation_target_=math::Vector4{c.arguments[0],c.arguments[1],c.arguments[2],1};ground_height_=navigation_target_->y;navigation_turn_limit_=c.arguments[3];navigation_heading_offset_=opcode==475?c.arguments[4]:0;return Reply{false,0.f};
+        begin_navigation({c.arguments[0],c.arguments[1],c.arguments[2],1},c.arguments[3],opcode==475?c.arguments[4]:0);return Reply{false,0.f};
     }});
     for(unsigned opcode:{474u,476u})result.emplace(opcode,Binding{opcode==474?1u:2u,0,[this,opcode](const Invocation& c){
         for(float value:c.arguments)if(!std::isfinite(value))throw std::runtime_error("Invalid route navigation argument");
         if(c.arguments[0]<0)throw std::runtime_error("Invalid route navigation turn limit");
-        navigation_origin_=actor_motion_.position;navigation_target_=route_target_;ground_height_=navigation_target_->y;navigation_turn_limit_=c.arguments[0];
-        navigation_heading_offset_=opcode==476?c.arguments[1]:0;
+        begin_navigation(route_target_,c.arguments[0],opcode==476?c.arguments[1]:0);
         return Reply{false,opcode==474?c.arguments[0]:0.f};
     }});
     result.emplace(305,Binding{3,0,[this](const Invocation& c){
@@ -876,16 +910,16 @@ Bindings Objects::bindings(){
     },true});
     for(const auto opcode:{421u,422u})result.emplace(opcode,Binding{0,1,[this](const Invocation& c){
         if(!actor_)throw std::runtime_error("Actor skeleton is not available");
-        actor_motion_.move_to(route_target_,std::bit_cast<float>(c.operands[0]));ground_height_=route_target_.y;return Reply{};
+        move_actor_to(route_target_,std::bit_cast<float>(c.operands[0]));return Reply{};
     }});
     for(const auto opcode:{423u,424u})result.emplace(opcode,Binding{4,0,[this](const Invocation& c){
         if(!actor_)throw std::runtime_error("Actor skeleton is not available");
-        const math::Vector4 target{c.arguments[0],c.arguments[1],c.arguments[2],1};actor_motion_.move_to(target,c.arguments[3]);ground_height_=target.y;return Reply{false,0.f};
+        move_actor_to({c.arguments[0],c.arguments[1],c.arguments[2],1},c.arguments[3]);return Reply{false,0.f};
     }});
     for(const auto opcode:{426u,427u})result.emplace(opcode,Binding{4,0,[this](const Invocation& c){
         if(!actor_)throw std::runtime_error("Actor skeleton is not available");
         const auto target=math::transform(actor_world(),{c.arguments[0],c.arguments[1],c.arguments[2],1});
-        actor_motion_.move_to(target,c.arguments[3]);ground_height_=target.y;return Reply{false,0.f};
+        move_actor_to(target,c.arguments[3]);return Reply{false,0.f};
     }});
     result.emplace(428,Binding{0,0,[this](const Invocation&){actor_motion_.stop_translation();navigation_target_.reset();return Reply{};}});
     result.emplace(429,Binding{0,0,[this](const Invocation&){return Reply{actor_motion_.moving() || navigation_target_.has_value(),{}};}});

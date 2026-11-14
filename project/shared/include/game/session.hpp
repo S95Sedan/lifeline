@@ -96,6 +96,8 @@ class GameSession {
     std::deque<CommandGrammar::Parsed> pending_battle_speech_;
     void begin_scene_resources();
     script::Bindings create_bindings();
+    static bool movement_trace_enabled();
+    void trace_movement(std::string_view stage,const script::Invocation* call=nullptr)const;
     void restore_scene_resources();
     void release_save_return_location(){restoring_save_location_=false;save_return_location_.reset();}
 public:

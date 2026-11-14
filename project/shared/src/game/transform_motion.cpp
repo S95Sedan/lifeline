@@ -78,6 +78,22 @@ void TransformMotion::advance(){
         ++elapsed_;if(duration_>=0 && elapsed_>=duration_)moving_=false;
     }
 }
+bool TransformMotion::advance_pursuit(math::Vector4 target,float maximum_step,float heading_offset,float radius_squared){
+    const auto delta=target+position*(-1);
+    const auto local=math::transform(math::transpose(matrix()),delta);
+    // 1d8e20 uses the inverse wrapper basis. The acceleration option also
+    // enables pitch steering and the vertical component of arrival distance.
+    for(unsigned axis=turn_acceleration_?0u:1u;axis<2;++axis){
+        const float error=angle((axis==0?std::atan2(-local.y,std::abs(local.z)):std::atan2(local.x,local.z))+heading_offset);
+        auto& t=turns_[axis];float step=std::clamp(error*turn_gain_,-maximum_step,maximum_step);
+        if(turn_acceleration_&&step>0&&t.velocity<step){step=t.velocity;t.velocity=step+maximum_step*.02f;}
+        else if(turn_acceleration_&&step<=0&&step<t.velocity){step=t.velocity;t.velocity=step-maximum_step*.02f;}
+        else t.velocity=step;
+        auto& value=component(rotation,axis);value=angle(value+step);
+    }
+    const float distance2=delta.x*delta.x+delta.z*delta.z+(turn_acceleration_?delta.y*delta.y:0.f);
+    return distance2>=radius_squared;
+}
 math::Matrix4 TransformMotion::matrix()const{
     const float sx=std::sin(rotation.x),cx=std::cos(rotation.x),sy=std::sin(rotation.y),cy=std::cos(rotation.y),sz=std::sin(rotation.z),cz=std::cos(rotation.z);
     const math::Matrix4 x{{math::Vector4{1,0,0,0},{0,cx,sx,0},{0,-sx,cx,0},{0,0,0,1}}};

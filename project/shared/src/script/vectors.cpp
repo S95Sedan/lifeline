@@ -44,7 +44,13 @@ Bindings vector_bindings(){
     for(unsigned opcode:{1052u,1053u,1054u,1055u,1056u})result.emplace(opcode,Binding{opcode==1053?4u:3u,0,[opcode](const Invocation& c){
         const auto output=address(c,c.arguments[0],4);
         const auto a=read_vector(c,c.arguments[1]);Vector value{};
-        if(opcode==1055){for(unsigned i=0;i<4;++i)value[i]=a[i]*c.arguments[2];}
+        if(opcode==1055){
+            // DIV.S saturation uses the EE's largest finite bit pattern, which
+            // is a NaN on the host. A zero vector times that saturated reciprocal
+            // is still zero (e.g. coincident shadow anchors during scene setup).
+            const bool saturated=(std::bit_cast<std::uint32_t>(c.arguments[2])&0x7fffffffu)==0x7fffffffu;
+            for(unsigned i=0;i<4;++i)value[i]=saturated&&a[i]==0?0.f:a[i]*c.arguments[2];
+        }
         else {
             const auto b=read_vector(c,c.arguments[2]);
             if(opcode==1056)value={a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0],0};

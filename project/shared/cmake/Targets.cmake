@@ -44,6 +44,7 @@ target_sources(lifeline-flash PRIVATE "${LIFELINE_PLATFORM_DIR}/src/rendering/ba
 add_library(lifeline-script-assets STATIC
     src/game/session.cpp
     src/game/session_update.cpp
+    src/game/session_diagnostics.cpp
     src/ui/control_panel.cpp
     src/ui/interaction.cpp
     src/ui/inventory_panel.cpp
