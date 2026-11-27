@@ -1,5 +1,6 @@
 #include "ui/menus.hpp"
 #include "ui/settings_typography.hpp"
+#include "ui/menu_text.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -14,12 +15,12 @@ void OptionsController::refresh_panel(){
     };
     const auto outline=[&](float x,float y,float w,float h,math::Vector4 color){shape(x,y,w,1,color);shape(x,y+h,w,1,color);shape(x,y,1,h,color);shape(x+w,y,1,h,color);};
     std::vector<std::pair<std::string,FlashTextValue>> values;
-    const auto text=[&](std::string value,float x,float y,float w,float size,math::Vector4 color=teal,bool caption=true,bool fit=true){
-        const auto font=caption?caption_font_:body_font_;
-        if(caption)value=settings_caption(std::move(value));
-        float extent=0,max_extent=0;const auto& f=ui_.fonts.at(font);
-        for(unsigned char c:value){if(c=='\n'){max_extent=std::max(max_extent,extent);extent=0;continue;}if(c==' '){extent+=.25f;continue;}const auto found=std::find(f.characters.begin(),f.characters.end(),unsigned(c));if(found!=f.characters.end())extent+=f.advances[found-f.characters.begin()];}
-        const float width=fit&&std::max(extent,max_extent)*size>w?w/std::max(extent,max_extent):size;
+    const auto text=[&](std::string value,float x,float y,float w,float size,math::Vector4 color=teal,bool caption=true,bool fit=true,std::optional<unsigned> font_override={}){
+        const auto translated=font_override?font_override:localized_font(value);
+        const auto font=translated.value_or(caption?caption_font_:body_font_);
+        if(caption&&!translated)value=settings_caption(std::move(value));
+        const auto extent=menu_text_extent(value,ui_.fonts.at(font));
+        const float width=fit&&extent*size>w?w/extent:size;
         const auto name="panel_"+std::to_string(id);FlashText t;t.variable=name;t.font=font;t.bounds={x,y,w,90};t.height=size;
         ui_.texts.emplace(id,std::move(t));FlashPlacement p;p.depth=id;p.shape=id;p.flags=2;ui_.frames[0].commands.push_back(p);
         values.emplace_back(name,FlashTextValue{std::move(value),width,size,color});++id;
@@ -74,7 +75,9 @@ void OptionsController::refresh_panel(){
         shape(344,top+5,2,track,{0,.22f,.2f,1});shape(343,top+5+(track-thumb)*first_row_/(labels.size()-visible_rows),3,thumb,teal);
         text(std::to_string(first_row_+1)+" - "+std::to_string(end)+" / "+std::to_string(labels.size()),239,42,96,12);
     }
-    outline(20,328,320,76,teal);text("MESSAGE",28,330,100,12);text(!notice_.empty()?notice_:page_==Page::microphone&&!microphone_error_.empty()?"Microphone unavailable: "+microphone_error_:help,28,350,300,16,white,false);
+    outline(20,328,320,76,teal);text("MESSAGE",28,330,100,12);
+    auto [message,message_font]=settings_message(help,300,16,3);
+    text(std::move(message),28,350,300,16,white,false,false,message_font);
     text("Arrows / Wheel: select   Enter: set",20,412,320,13,teal,false);
     text("Escape: back / resume",20,428,320,10,teal,false);
     root_=std::make_unique<FlashPlayer>(ui_);for(auto& [name,value]:values)root_->set_text(std::move(name),std::move(value.value),value.width,value.height,value.color);

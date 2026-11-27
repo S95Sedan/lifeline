@@ -51,6 +51,7 @@ SpeechResult SpeechRecognizer::recognize_branch(std::span<const std::int16_t> pc
         if(stop.stop_requested()) { result.error="Recognition cancelled"; return result; }
         if(pcm.size()<160 || pcm.size()>160000) throw std::invalid_argument("Speech capture must be between 10 ms and 10 seconds");
         if(vocabulary.words().size()!=data_.word_count()) throw std::runtime_error("Speech vocabulary and context do not match");
+        const bool japanese=data_.identity().starts_with("Jpn.");
         auto paths=SpeechWordSearch::command_paths(data_);
         // Select the lesson's command set before finding acoustic boundaries.
         // All commands in that lesson compete, regardless of the current prompt.
@@ -77,11 +78,15 @@ SpeechResult SpeechRecognizer::recognize_branch(std::span<const std::int16_t> pc
             // Keep that path in competition, but never emit it as a command.
             const auto word_id=data_.commands()[i].word_id;
             const auto& word=vocabulary.words()[word_id];
-            if(word.control && (word.text==".S" || word.text.empty())) {
+            const bool is_silence=word.control&&(japanese ?
+                word.text==".S"&&(data_.word_flags()[word_id]&3) : word.text==".S"||word.text.empty());
+            if(is_silence) {
                 if(paths[i].states.size()!=1 || (silence && *silence!=paths[i].states[0]))
                     throw std::runtime_error("Unsupported speech silence path");
                 silence=paths[i].states[0];
-            } else if(allowed(word_id)) words.push_back(std::move(paths[i]));
+            } else if(allowed(word_id)||(japanese&&mode==SpeechMode::commands&&word.control)) {
+                words.push_back(std::move(paths[i]));
+            }
         }
         if(!silence) throw std::runtime_error("Missing speech silence model");
         std::vector<std::uint32_t> reference{0};
@@ -223,7 +228,7 @@ SpeechResult SpeechRecognizer::recognize_branch(std::span<const std::int16_t> pc
             for(const auto& word:candidate.words)score=std::min(score,int(word_score(word)));
             return score;
         };
-        if(retry&&mode==SpeechMode::commands&&grammar&&covered.empty()){
+        if(!japanese&&retry&&mode==SpeechMode::commands&&grammar&&covered.empty()){
             *retry=std::any_of(recovery_covered.begin(),recovery_covered.end(),[&](const auto& candidate){
                 if(candidate.words.size()!=1||candidate_score(candidate)<acceptance_threshold_-1000)return false;
                 const auto components=candidate_components(candidate);
@@ -308,6 +313,17 @@ SpeechResult SpeechRecognizer::recognize_branch(std::span<const std::int16_t> pc
             return duration_adjusted_score(candidate)+int(support/std::int64_t(tokens.size()));
         };
         const auto& eligible=covered.empty()?ranked:covered;
+        const auto has_control=[&](const SpeechUtteranceMatch& candidate){
+            return std::any_of(candidate.words.begin(),candidate.words.end(),[&](const auto& word){
+                return vocabulary.words()[word_ids.at(word.context_id)].control;
+            });
+        };
+        if(japanese&&!covered.empty()&&has_control(covered.front())){
+            result.rejection=SpeechRejection::no_word;
+            result.original_score=int(candidate_score(covered.front()));
+            result.diagnostic="Japanese non-command acoustic path matched";
+            return result;
+        }
         const SpeechUtteranceMatch* best=&eligible.front();
         if(mode==SpeechMode::commands){
             // Raw Viterbi order remains authoritative between pronunciations
@@ -326,7 +342,7 @@ SpeechResult SpeechRecognizer::recognize_branch(std::span<const std::int16_t> pc
         }
         std::string reranked_from;
         std::optional<int> recovered_confidence;
-        if(grammar && mode==SpeechMode::commands){
+        if(!japanese && grammar && mode==SpeechMode::commands){
             const auto original_components=candidate_components(*best);
             const auto original=grammar->parse(original_components);
             const auto original_score=candidate_score(*best);
@@ -466,7 +482,7 @@ SpeechResult SpeechRecognizer::recognize_branch(std::span<const std::int16_t> pc
             result.rejection=SpeechRejection::extra_speech;
             result.diagnostic+=" | No candidate covers the detected audio"; return result;
         }
-        if(std::any_of(best->words.begin(),best->words.end(),[&](const auto& word){return vocabulary.words()[word_ids.at(word.context_id)].control;})){
+        if(has_control(*best)){
             result.rejection=SpeechRejection::no_word;
             result.diagnostic+=" | Non-command vocabulary entry";return result;
         }

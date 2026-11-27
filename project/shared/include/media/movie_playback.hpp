@@ -2,6 +2,7 @@
 #include "assets/asset_directory.hpp"
 #include "rendering/image.hpp"
 #include "media/movie_viewport.hpp"
+#include "media/voice_language.hpp"
 #include <memory>
 
 namespace lifeline {
@@ -10,7 +11,7 @@ class MoviePlayback {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 public:
-    MoviePlayback(const AssetDirectory&,const std::string&,bool capture=false,unsigned frame=0,bool mono=false,bool silent=false,bool audio=true,float gain=1.f);
+    MoviePlayback(const AssetDirectory&,const std::string&,bool capture=false,unsigned frame=0,bool mono=false,bool silent=false,bool audio=true,float gain=1.f,VoiceLanguage language=VoiceLanguage::english);
     ~MoviePlayback();
     bool advance();
     // The installed opening combines credits and the story introduction.

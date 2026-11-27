@@ -228,7 +228,7 @@ Bytes stream_pcm(View data, unsigned channels) {
         }
     return result;
 }
-Converted voice_bank(View directory, View stream) {
+Converted voice_bank(View directory, View stream, std::span<const unsigned> selected) {
     require(directory.size() >= 16, "Truncated voice bank");
     bool streamed = u32(directory, 0) == 0x20327673 && u32(directory, 4) == 0x20000;
     require(streamed || (u32(directory, 0) == 0x20207673 && u32(directory, 4) == 0x10000),
@@ -241,6 +241,8 @@ Converted voice_bank(View directory, View stream) {
         auto p = 16 + i * stride;
         auto id = u32(directory, p), offset = u32(directory, p + 4), metadata = u32(directory, p + 8),
              size = u32(directory, p + 12);
+        if (!selected.empty() && !std::binary_search(selected.begin(), selected.end(), id))
+            continue;
         if (streamed && (!offset || !size))
             continue;
         unsigned prefix = size, rate = 13230, sector = 0;
@@ -641,6 +643,7 @@ Converted font(View data) {
     }
     return {{"atlas.bmp", rgba_bitmap(pixels, w, h * 2)}, {"font.tsv", bytes(rows.text)}};
 }
+std::string decode_sjis(View data) { return sjis(data); }
 Bytes convert_member(const std::string &conversion, View data, const Json &record) {
     if (conversion == "raw")
         return Bytes(data.begin(), data.end());

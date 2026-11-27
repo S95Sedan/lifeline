@@ -6,7 +6,12 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-set(LIFELINE_ISO "${CMAKE_CURRENT_SOURCE_DIR}/../../sources/iso/Lifeline.iso" CACHE FILEPATH "Original game ISO")
+set(_legacy_iso "${CMAKE_CURRENT_SOURCE_DIR}/../../sources/iso/Lifeline.iso")
+set(_named_iso "${CMAKE_CURRENT_SOURCE_DIR}/../../sources/iso/Lifeline - SLUS-20848.iso")
+if(EXISTS "${_named_iso}" AND NOT EXISTS "${_legacy_iso}")
+    set(_legacy_iso "${_named_iso}")
+endif()
+set(LIFELINE_ISO "${_legacy_iso}" CACHE FILEPATH "Original North American game ISO")
 set(LIFELINE_INSTALLER "${CMAKE_CURRENT_SOURCE_DIR}/../../dev/installer-reference")
 set(LIFELINE_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
 

@@ -14,6 +14,7 @@ class SpeechRecognizer {
 public:
     SpeechRecognizer(std::span<const unsigned char> language,std::span<const unsigned char> context,
                      std::span<const unsigned char> normalization,int acceptance_threshold=4000);
+    unsigned word_count()const{return data_.word_count();}
     SpeechResult recognize(std::span<const std::int16_t> pcm16000,const SpeechVocabulary& vocabulary,
                            std::stop_token stop,SpeechMode mode,const CommandGrammar* grammar=nullptr,
                            const SpeechTargetScope* target_scope=nullptr)const;

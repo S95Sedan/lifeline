@@ -1,6 +1,7 @@
 #include "script/interface.hpp"
 #include "ui/title_layout.hpp"
 #include "ui/input_prompts.hpp"
+#include "ui/menu_text.hpp"
 #include <cmath>
 #include <algorithm>
 #include <bit>
@@ -106,10 +107,20 @@ Bindings Interface::bindings(){
             if(!files)throw std::runtime_error("Resource member is not loaded: "+name);
             if(files->size()!=1||files->front().conversion!="raw")throw std::runtime_error("Interface requires one authored CF resource: "+name);
             auto instance=std::make_unique<Instance>(files->front(),name);
-            if(name=="tit_load.cf")prepare_title_prompt(instance->movie,FlashMovie(resources_.read_raw("/archive/teru/a/1004.a","systemwindow.cf"),"systemwindow.cf"));
-            if(name=="tit_load.cf"){title_selection_.reset();prepare_title_exit_art(instance->movie);}
+            if(name=="tit_load.cf"){
+                prepare_title_prompt(instance->movie,FlashMovie(resources_.read_raw("/archive/teru/a/1004.a","systemwindow.cf"),"systemwindow.cf"));
+                title_selection_.reset();
+                prepare_title_exit_art(instance->movie);
+                prepare_japanese_title_art(instance->movie,resources_.asset_directory());
+                instance->movie.japanese_title=japanese_title_;
+            }
             if(name=="display2.cf")prepare_continue_prompt(instance->movie,FlashMovie(resources_.read_raw("/archive/teru/a/1000.a","msg.cf"),"msg.cf"));
             if(name=="inputinfo.cf")prepare_navigation_prompt(instance->movie,FlashMovie(resources_.read_raw("/archive/teru/a/1000.a","msg.cf"),"msg.cf"));
+            if(has_japanese_menu(name)&&Font::installed(resources_.asset_directory())){
+                if(!menu_font_)menu_font_.emplace(resources_.asset_directory());
+                prepare_japanese_menu(instance->movie,*menu_font_);
+                instance->movie.japanese_menu=japanese_title_;
+            }
             if(name=="fileselecter.cf"){
                 // The four DATA headings are baked images, not text fields.
                 // Reuse their exact placements with the menu's own font atlas;
@@ -275,6 +286,14 @@ void Interface::append_world(StaticModel& model)const{
             for(const auto index:draw.indices){if(index<0||std::size_t(index)>=mesh.vertices.size())throw std::runtime_error("Invalid world interface index");mesh.indices.push_back(unsigned(index));}
             model.meshes.push_back(std::move(mesh));
         }
+    }
+}
+void Interface::japanese_title(bool value){
+    if(japanese_title_==value)return;
+    japanese_title_=value;
+    for(auto& slot:slots_)if(slot){
+        if(slot->movie.name=="tit_load.cf")slot->movie.japanese_title=value;
+        if(slot->movie.japanese_menu_font)slot->movie.japanese_menu=value;
     }
 }
 void Interface::advance(){

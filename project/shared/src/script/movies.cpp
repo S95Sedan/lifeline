@@ -117,7 +117,7 @@ void Movies::advance(){
             if(!s.loop&&!s.skipping){
                 if(reserve_audio_)s.audio=reserve_audio_();else for(int candidate=0;candidate<4;++candidate){bool used=false;for(const auto& other:streams_)used|=other.audio==candidate;if(!used){s.audio=candidate;break;}}
             }
-            try{s.playback=std::make_unique<MoviePlayback>(assets_,s.name,s.skipping,0,false,silent_||s.skipping,s.audio>=0,scripted_movie_gain);}
+            try{s.playback=std::make_unique<MoviePlayback>(assets_,s.name,s.skipping,0,false,silent_||s.skipping,s.audio>=0,scripted_movie_gain,voice_language_);}
             catch(...){stop(index);throw;}
             s.playback->pause(paused_||s.paused);s.state=5;s.frames=s.playback->timeline_frames();
             const auto& image=s.playback->image();const auto channels=s.playback->audio_channels();s.properties={int(image.width),int(image.height),int(s.frames),30,channels?48000:0,int(channels)};

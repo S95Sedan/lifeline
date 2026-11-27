@@ -1,4 +1,6 @@
 #include "ui/menus.hpp"
+#include "ui/settings_typography.hpp"
+#include "ui/menu_text.hpp"
 
 namespace lifeline {
 namespace {
@@ -7,11 +9,36 @@ std::string short_device(std::string value){
     std::size_t end=29;while(end&&((static_cast<unsigned char>(value[end])&0xc0)==0x80))--end;
     return value.substr(0,end)+"...";
 }
-std::string device_help(const std::string& value){
-    std::string result;std::size_t column=0;
-    for(const auto c:value){if(column>=48&&c==' '){result+='\n';column=0;}else{result+=c;++column;}}
-    return result+"\nLeft / Right: choose device.";
 }
+std::optional<unsigned> OptionsController::localized_font(std::string& text)const{
+    if(!japanese_font_||pending_graphics_.text_language!=TextLanguage::japanese)return {};
+    if(auto localized=japanese_menu_text(text);!localized.empty()){
+        text=std::move(localized);
+        return japanese_font_;
+    }
+    return {};
+}
+std::pair<std::string,std::optional<unsigned>> OptionsController::settings_message(std::string_view help,float width,float size,unsigned lines)const{
+    const auto& font=ui_.fonts.at(body_font_);
+    if(japanese_font_&&pending_graphics_.text_language==TextLanguage::japanese){
+        if(!notice_.empty()){
+            if(auto translated=japanese_menu_text(notice_);!translated.empty())
+                return {wrap_japanese_menu_text(translated,width,size,lines),japanese_font_};
+        }else if(page_==Page::microphone&&!microphone_error_.empty()){
+            return {japanese_menu_text("Microphone unavailable"),japanese_font_};
+        }else if(row_==0&&(page_==Page::sound||page_==Page::microphone)){
+            return {wrap_japanese_menu_text(wide_menu_text(help),width,size,lines-1)+
+                '\n'+japanese_menu_text("Left / Right: choose device."),japanese_font_};
+        }else if(auto translated=japanese_menu_text(help);!translated.empty()){
+            return {wrap_japanese_menu_text(translated,width,size,lines),japanese_font_};
+        }
+    }
+    if(!notice_.empty())return {wrap_settings_message(notice_,font,width,size,lines),{}};
+    if(page_==Page::microphone&&!microphone_error_.empty())
+        return {wrap_settings_message("Microphone unavailable: "+microphone_error_,font,width,size,lines),{}};
+    if(row_==0&&(page_==Page::sound||page_==Page::microphone))
+        return {wrap_settings_message(help,font,width,size,lines-1)+"\nLeft / Right: choose device.",{}};
+    return {wrap_settings_message(help,font,width,size,lines),{}};
 }
 std::vector<OptionsController::SettingsRow> OptionsController::settings_rows()const{
     const bool panel=layout_==Layout::side_panel;
@@ -30,6 +57,8 @@ std::vector<OptionsController::SettingsRow> OptionsController::settings_rows()co
         {"ASPECT RATIO",pending_graphics_.aspect_ratio==AspectRatio::automatic?"Auto":aspect_ratio_name(pending_graphics_.aspect_ratio),"4:3, 16:9 or match the display.\nBlack bars preserve the selected view."},
         {"RESTORE DEFAULTS",{},"Restore display settings only.\nGraphics quality stays unchanged."},
         {"BACK",{},back}};
+        if(japanese_font_)rows.insert(rows.begin()+4,{"TEXT LANGUAGE",pending_graphics_.text_language==TextLanguage::japanese?"Japanese":"English",
+            "Choose the language of menus and prompts.\nVoice and command languages are separate."});
         if(platform::profile().fullscreen_only)rows.erase(rows.begin());
         return rows;
     }
@@ -52,19 +81,33 @@ std::vector<OptionsController::SettingsRow> OptionsController::settings_rows()co
             {"RESTORE DEFAULTS",{},"Restore graphics quality only.\nDisplay settings stay unchanged."},
             {"BACK",{},back}};
     }
-    if(page_==Page::sound)return {
-        {"PLAYBACK DEVICE",short_device(audio_device_label(playback_devices_,pending_graphics_.devices.playback)),device_help(audio_device_label(playback_devices_,pending_graphics_.devices.playback))},
+    if(page_==Page::sound){
+        const auto device=audio_device_label(playback_devices_,pending_graphics_.devices.playback);
+        std::vector<SettingsRow> rows{
+        {"PLAYBACK DEVICE",short_device(device),device},
         {"OUTPUT MODE",settings_->sound?"Mono":"Stereo","Choose stereo or mono sound.\nChanges apply and save immediately."},
         {"FMV VOLUME",std::to_string(pending_graphics_.audio.fmv)+"%","Adjust the complete movie soundtrack.\nLeft / Right: 5% steps. 0%: mute.\nA movie sample previews the level."},
         {"DIALOGUE VOLUME",std::to_string(pending_graphics_.audio.dialogue)+"%","Adjust spoken dialogue and narration.\nLeft / Right: 5% steps. 0%: mute.\nA spoken line previews the level."},
-        {"MUSIC VOLUME",std::to_string(pending_graphics_.audio.music)+"%","Adjust streamed and sequenced music.\nLeft / Right: 5% steps. 0%: mute.\nA music sample previews the level."},
-        {"RESTORE DEFAULTS",{},"Restore playback device, output and volumes.\nMicrophone settings stay unchanged."},
-        {"BACK",{},back}};
-    if(page_==Page::microphone)return {
-        {"MICROPHONE DEVICE",short_device(audio_device_label(microphone_devices_,pending_graphics_.devices.microphone)),device_help(audio_device_label(microphone_devices_,pending_graphics_.devices.microphone))},
-        {"MICROPHONE GAIN",std::to_string(pending_graphics_.devices.microphone_gain)+"%","Speak normally and watch Input Level.\nLeft / Right: gain in 5% steps. 100%: normal.\nLower gain if the meter says Too Loud."},
-        {"RESTORE DEFAULTS",{},"Use the system microphone at 100% gain."},
-        {"BACK",{},back}};
+        {"MUSIC VOLUME",std::to_string(pending_graphics_.audio.music)+"%","Adjust streamed and sequenced music.\nLeft / Right: 5% steps. 0%: mute.\nA music sample previews the level."}};
+        if(japanese_voices_)
+            rows.push_back({"VOICE LANGUAGE",pending_graphics_.voice_language==VoiceLanguage::japanese?"Japanese":"English",
+                std::to_string(japanese_voices_)+" cues have Japanese audio.\nUnmatched dialogue plays in English.\nSwitching plays a sample."});
+        rows.push_back({"RESTORE DEFAULTS",{},"Restore default audio settings."});
+        rows.push_back({"BACK",{},back});
+        return rows;
+    }
+    if(page_==Page::microphone){
+        const auto device=audio_device_label(microphone_devices_,pending_graphics_.devices.microphone);
+        std::vector<SettingsRow> rows{
+        {"MICROPHONE DEVICE",short_device(device),device},
+        {"MICROPHONE GAIN",std::to_string(pending_graphics_.devices.microphone_gain)+"%","Speak normally and watch Input Level.\nLeft / Right: gain in 5% steps. 100%: normal.\nLower gain if the meter says Too Loud."}};
+        if(japanese_commands_)
+            rows.push_back({"COMMAND LANGUAGE",pending_graphics_.command_language==CommandLanguage::japanese?"Japanese":"English",
+                "Choose the language you speak.\nEnglish is used in unsupported scenes."});
+        rows.push_back({"RESTORE DEFAULTS",{},"Restore the microphone and command language."});
+        rows.push_back({"BACK",{},back});
+        return rows;
+    }
     return {};
 }
 }

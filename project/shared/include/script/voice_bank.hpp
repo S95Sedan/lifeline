@@ -3,6 +3,7 @@
 #include "assets/resources.hpp"
 #include "game/animation.hpp"
 #include "media/audio_output.hpp"
+#include "media/voice_language.hpp"
 #include <SDL3/SDL.h>
 #include <array>
 
@@ -11,11 +12,13 @@ namespace lifeline::script {
 class VoiceBank {
     Resources& resources_;
     std::string name_;
-    std::map<unsigned,std::shared_ptr<const Bytes>> recordings_;
+    std::map<unsigned,ResourceFile> recordings_;
+    std::map<std::string,std::string> japanese_;
+    VoiceLanguage language_=VoiceLanguage::english;
     struct Playback {
         AudioStream stream;
         std::uint64_t silent_samples=0;
-        unsigned source_bytes=0;
+        unsigned source_bytes=0,rate=0;
         bool active=false;
     };
     std::array<Playback,4> channels_;
@@ -36,7 +39,8 @@ public:
     void debug_enable_audio(){stop();silent_=false;}
     void debug_set_face_tick(unsigned tick){face_tick_=tick;}
 #endif
-    explicit VoiceBank(Resources& resources,bool silent=false):resources_(resources),silent_(silent){}
+    explicit VoiceBank(Resources& resources,bool silent=false):resources_(resources),japanese_(japanese_voice_paths(resources.asset_directory())),silent_(silent){}
+    void language(VoiceLanguage value){language_=value;}
     Bindings bindings();
     void select(const std::string& member);
     std::shared_ptr<const Bytes> recording(unsigned id)const;

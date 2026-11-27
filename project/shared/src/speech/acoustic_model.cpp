@@ -31,9 +31,10 @@ OriginalSpeechData::OriginalSpeechData(std::span<const unsigned char> language,
                                      std::span<const unsigned char> context){
     Reader l{language},c{context};l.header(0x1003,0xe0);c.header(6,0xb8);
     identity_=l.name();if(c.name()!=identity_)invalid();
-    // This revision uses packed stream data (flag 1). Other layouts have not
-    // been recovered and must not be interpreted using this layout.
-    if(l.u32(0xd8)!=1)invalid();
+    // Both verified v2 languages use the packed stream layout. SCPS's
+    // Japanese model sets bit 6 in addition to the North American flag.
+    const auto layout_flags=l.u32(0xd8);
+    if(layout_flags!=1 && !(layout_flags==0x41 && identity_=="Jpn.JPN.models.mike.1600.2.full.v2.0.0"))invalid();
     const auto stream_count=l.count(0x88),state_count=l.count(0x8c);
     const auto model_state_limit=l.count(0x90)+l.count(0x9c); // 0x21f328 includes extra states.
     if(!stream_count || !state_count)invalid();

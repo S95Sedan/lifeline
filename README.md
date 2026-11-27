@@ -81,6 +81,13 @@ Run `build-installer.bat --no-pause` from a terminal to omit the final key promp
 3. Select your **SLUS_208.48 Lifeline ISO**, then choose a writable destination and complete the conversion.
 4. On Windows, launch **`lifeline.exe`**. For Steam Deck, follow the steps below.
 
+The optional Japanese language pack uses your **SCPS_150.38 Operator's Side ISO**.
+Select it alongside the North American disc during a fresh install, or on its own
+when adding the pack to an existing installation. Use **Options → Audio → Voice
+Language** for dialogue and movie audio and **Options → Microphone → Command
+Language** for spoken commands. Japanese coverage varies by scene and movie.
+The game uses English where Japanese audio or commands are unavailable.
+
 Keep the installed `data/` folder beside the executable. Windows saves and settings
 live in `user/` beside it; Linux uses the user-data location below. The installer
 converts your disc's resources and movies locally; it does not download game content.

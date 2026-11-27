@@ -1,6 +1,7 @@
 #include "ui/title_exit.hpp"
 #include "assets/asset_directory.hpp"
 #include "ui/geometry_batch.hpp"
+#include "ui/title_layout.hpp"
 #include <SDL3/SDL.h>
 #include <cmath>
 
@@ -15,6 +16,7 @@ struct TitleExit::Impl {
     FlashPlayer cursor;
     std::map<unsigned,Texture> cursor_textures;
     Texture letters{nullptr,SDL_DestroyTexture};
+    std::map<TitleLabel,Texture> japanese_labels;
     struct Glyph {char c;unsigned texture,x,y,width;};
     // Keep the authored title's soft white glyphs, native size and tracking.
     static constexpr Glyph glyphs[]{
@@ -49,8 +51,19 @@ struct TitleExit::Impl {
             auto* p=atlas.rgba.data()+(y*atlas_width+10*16+x)*4;p[0]=p[1]=p[2]=240;p[3]=static_cast<unsigned char>((coverage*255+8)/16);
         }
         letters=texture(atlas);
+        if(Font::installed(assets)){
+            const Font font(assets);
+            for(auto label:{TitleLabel::quit_question,TitleLabel::yes,TitleLabel::no})
+                japanese_labels.emplace(label,texture(japanese_title_text(font,label,224,28)));
+        }
         for(const auto& [id,image]:cursor_movie.textures)cursor_textures.emplace(id,texture(image));
         cursor.seek(0);
+    }
+    void dialog_label(TitleLabel label,std::string_view english,float y,TextLanguage language){
+        if(language==TextLanguage::japanese&&!japanese_labels.empty()){
+            const SDL_FRect position{208,y-14,224,28};
+            check(SDL_RenderTexture(renderer,japanese_labels.at(label).get(),nullptr,&position));
+        }else text(english,320,y);
     }
     void text(std::string_view value,float x,float y){
         float width=-4;for(char c:value){if(c==' '){width+=8;continue;}for(const auto& g:glyphs)if(g.c==c){width+=g.width+4;break;}}
@@ -94,11 +107,13 @@ bool TitleExit::action(MenuAction action){
     }
     return true;
 }
-void TitleExit::render(){
+void TitleExit::render(TextLanguage language){
     if(!active_||!dialog_)return;auto& d=*impl_;
     check(SDL_SetRenderDrawBlendMode(d.renderer,SDL_BLENDMODE_BLEND));check(SDL_SetRenderDrawColor(d.renderer,0,0,0,210));check(SDL_RenderFillRect(d.renderer,nullptr));
     const SDL_FRect panel{160,238,320,119};check(SDL_SetRenderDrawColor(d.renderer,0,0,0,255));check(SDL_RenderFillRect(d.renderer,&panel));
-    d.text("QUIT GAME",320,258);d.text("YES",320,304.5f);d.text("NO",320,335);
+    d.dialog_label(TitleLabel::quit_question,"QUIT GAME",258,language);
+    d.dialog_label(TitleLabel::yes,"YES",304.5f,language);
+    d.dialog_label(TitleLabel::no,"NO",335,language);
     d.highlight(accept_?304.5f:335);
 }
 }

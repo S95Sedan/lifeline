@@ -13,7 +13,7 @@ using namespace lifeline::setup;
 namespace {
 constexpr UINT status_message = WM_APP + 1, finished_message = WM_APP + 2;
 constexpr int next_id = 1001, back_id = 1002, cancel_id = 1003, iso_browse_id = 1004, folder_browse_id = 1005,
-              windows_id = 1006, steamdeck_id = 1007;
+              windows_id = 1006, steamdeck_id = 1007, japanese_browse_id = 1008;
 using namespace lifeline::setup::ui;
 std::wstring text(HWND control) {
     auto length = GetWindowTextLengthW(control);
@@ -81,13 +81,20 @@ class Wizard {
                          // Shared panel holding a path field on the first two pages.
                          panel_top = content_top + 78, panel_height = 160, field_top = panel_top + 36,
                          field_height = 38, browse_width = 120, field_right = content_right - 16 - browse_width - 10,
+                         japanese_panel_top = panel_top + 122, disc_panel_height = 110,
                          button_width = 116, button_height = 36, row_height = 30;
     static constexpr unsigned long long required_space = 6ull << 30;
     // STATIC label roles, stored as a window property for WM_CTLCOLORSTATIC.
-    static constexpr LONG_PTR role_dim = 1, role_card = 2;
+    static constexpr LONG_PTR role_dim = 1, role_card = 2, role_verified = 4, role_invalid = 8;
     static constexpr const wchar_t *role_property = L"Lifeline.Role";
-    static constexpr UINT_PTR clock_timer = 1;
-    HWND window = nullptr, next = nullptr, back = nullptr, cancel_button = nullptr, iso_edit = nullptr,
+    static constexpr UINT_PTR clock_timer = 1, disc_timer = 2;
+    enum class DiscState { empty, pending, verified, invalid };
+    struct DiscField {
+        HWND edit = nullptr, status = nullptr;
+        DiscState state = DiscState::empty;
+    };
+    DiscField north_american, japanese;
+    HWND window = nullptr, next = nullptr, back = nullptr, cancel_button = nullptr,
          destination_edit = nullptr, windows_choice = nullptr, steamdeck_choice = nullptr,
          desktop = nullptr, start_menu = nullptr, launch = nullptr, status = nullptr;
     HINSTANCE instance = nullptr;
@@ -144,22 +151,60 @@ class Wizard {
         return handle;
     }
     // Path fields share one layout: an inset field inside the page panel with Browse beside it.
-    HWND field(const std::wstring &value, int browse_id) {
+    HWND field(const std::wstring &value, int browse_id, int y = field_top) {
         auto left = content_left + 16;
-        auto handle = control(L"EDIT", value, WS_TABSTOP | ES_AUTOHSCROLL, left + 12, field_top + 8,
+        auto handle = control(L"EDIT", value, WS_TABSTOP | ES_AUTOHSCROLL, left + 12, y + 8,
                               field_right - left - 24, 22);
         SendMessageW(handle, EM_SETLIMITTEXT, 32767, 0);
         SendMessageW(handle, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
-        button(L"Browse...", field_right + 10, field_top, browse_width, field_height, browse_id, colour::window);
+        button(L"Browse...", field_right + 10, y, browse_width, field_height, browse_id, colour::window);
         return handle;
     }
+    DiscField disc_field(const fs::path &path, int browse_id, int top) {
+        return {field(path.wstring(), browse_id, top + 36),
+                label(L"", content_left + 16, top + 80, content_width - 32, 26, small_font, role_dim),
+                path.empty() ? DiscState::empty : DiscState::pending};
+    }
+    bool discs_ready() const {
+        const auto us = north_american.state, jp = japanese.state;
+        return (us == DiscState::verified || jp == DiscState::verified) &&
+               (us == DiscState::verified || us == DiscState::empty) &&
+               (jp == DiscState::verified || jp == DiscState::empty);
+    }
+    void disc_status(DiscField &field, DiscState state, const std::wstring &message) {
+        field.state = state;
+        const auto role = state == DiscState::verified ? role_verified : state == DiscState::invalid ? role_invalid : role_dim;
+        SetPropW(field.status, role_property, reinterpret_cast<HANDLE>(role));
+        SetWindowTextW(field.status, message.c_str());
+        EnableWindow(next, discs_ready());
+        auto area = box(content_left, panel_top, content_width, japanese_panel_top - panel_top + disc_panel_height);
+        InvalidateRect(window, &area, FALSE);
+    }
+    void refresh_discs() {
+        KillTimer(window, disc_timer);
+        const auto check = [&](DiscField &field, DiscRegion region) {
+            if (field.state != DiscState::pending) return;
+            try {
+                Disc disc(text(field.edit), region);
+                disc_status(field, DiscState::verified, L"Disc verified");
+            } catch (const std::exception &e) {
+                disc_status(field, DiscState::invalid, wide(e.what()));
+            }
+        };
+        check(north_american, DiscRegion::north_america);
+        check(japanese, DiscRegion::japan);
+        EnableWindow(next, discs_ready());
+    }
     void clear() {
+        KillTimer(window, disc_timer);
         for (auto handle : controls) {
             RemovePropW(handle, role_property);
             DestroyWindow(handle);
         }
         controls.clear();
-        iso_edit = destination_edit = windows_choice = steamdeck_choice = desktop = start_menu = launch = status = nullptr;
+        north_american = {};
+        japanese = {};
+        destination_edit = windows_choice = steamdeck_choice = desktop = start_menu = launch = status = nullptr;
     }
     bool cancelled() const { return finished && !success && cancel.load(); }
     // Colour of the final outcome: green for success, amber when cancelled, red on failure.
@@ -203,14 +248,18 @@ class Wizard {
             SendMessageW(windows_choice, BM_SETCHECK, options.target == InstallTarget::windows ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(steamdeck_choice, BM_SETCHECK, options.target == InstallTarget::steamdeck ? BST_CHECKED : BST_UNCHECKED, 0);
         } else if (page == disc_page) {
-            title(L"Game disc", L"Choose your original Lifeline disc image.");
-            iso_edit = field(options.iso.wstring(), iso_browse_id);
+            title(L"Game discs", L"Choose the original Lifeline disc images you want to use.");
+            north_american = disc_field(options.iso, iso_browse_id, panel_top);
+            japanese = disc_field(options.japanese_iso, japanese_browse_id, japanese_panel_top);
+            refresh_discs();
         } else if (page == location_page) {
             title(options.target==InstallTarget::steamdeck?L"Portable folder location":L"Install location",options.target==InstallTarget::steamdeck?L"Choose where the ready-to-copy folder will be created.":L"Choose where Lifeline will be installed.");
             destination_edit = field(options.destination.wstring(), folder_browse_id);
             refresh_space();
             const int width = (content_width - 12) / 2, y = panel_top + panel_height + 52;
-            if(options.target==InstallTarget::windows){
+            if(options.target==InstallTarget::windows&&options.iso.empty()){
+                label(L"Existing shortcuts and saves are kept.",content_left,y,content_width,64,body,role_dim);
+            } else if(options.target==InstallTarget::windows){
             start_menu = checkbox(L"Start menu shortcut", L"Add Lifeline to the Start menu.", content_left, y,
                                   width, 64, options.start_menu);
             desktop = checkbox(L"Desktop shortcut", L"Add Lifeline to the desktop.", content_left + width + 12, y,
@@ -237,6 +286,7 @@ class Wizard {
             label(error, content_left + 16, panel_top + 14, content_width - 32, error_height, body, role_card);
         }
         SetFocus(page == version_page ? (options.target == InstallTarget::steamdeck ? steamdeck_choice : windows_choice)
+                 : page == disc_page && !discs_ready() ? (japanese.state == DiscState::invalid ? japanese.edit : north_american.edit)
                  : page == install_page && !finished ? cancel_button : next);
         InvalidateRect(window, nullptr, FALSE);
     }
@@ -274,7 +324,7 @@ class Wizard {
         if (path.empty() || !path.is_absolute() || !GetDiskFreeSpaceExW(path.c_str(), &available, nullptr, nullptr))
             return;
         space_known = true;
-        space_ok = available.QuadPart >= required_space;
+        space_ok = options.iso.empty() || available.QuadPart >= required_space;
         space_note = gigabytes(available.QuadPart) + L" on " + path.root_path().wstring() +
                      (space_ok ? L"" : L" - not enough");
     }
@@ -296,8 +346,10 @@ class Wizard {
         return value;
     }
     void retain() {
-        if (iso_edit)
-            options.iso = text(iso_edit);
+        if (north_american.edit)
+            options.iso = text(north_american.edit);
+        if (japanese.edit)
+            options.japanese_iso = text(japanese.edit);
         if (destination_edit)
             options.destination = text(destination_edit);
         if (start_menu)
@@ -319,9 +371,12 @@ class Wizard {
             }
             retain();
             if (page == disc_page) {
-                Disc validation(options.iso);
-            } else if (page == location_page)
-                options.destination = validate_destination(options.destination, options.iso);
+                if (!discs_ready()) return;
+            } else if (page == location_page) {
+                options.destination = validate_destination(options.destination, options.iso, options.japanese_iso);
+                require(!options.iso.empty() || fs::is_regular_file(options.destination / L"data/manifest.json"),
+                        "Choose an existing Lifeline installation or go back and provide the North American disc");
+            }
             else if (page == review_page) {
                 page = install_page;
                 started = std::chrono::steady_clock::now();
@@ -399,6 +454,7 @@ class Wizard {
     }
     std::wstring shortcuts() const {
         if(options.target==InstallTarget::steamdeck)return L"None (portable folder)";
+        if(options.iso.empty())return L"Keep existing shortcuts";
         if (options.start_menu && options.desktop)
             return L"Start menu and desktop";
         return options.start_menu ? L"Start menu" : options.desktop ? L"Desktop" : L"None";
@@ -491,12 +547,15 @@ class Wizard {
                                    : std::wstring(L"Installation stopped");
         draw(dc, state, 28, footer_top, 300, footer_height, small_font, colour::text_faint);
     }
-    void paint_path_panel(HDC dc, HWND edit, const wchar_t *caption) const {
-        panel(dc, panel_top, panel_height, colour::window, colour::border);
-        draw(dc, caption, content_left + 16, panel_top + 12, content_width - 32, 18, strong, colour::text);
-        auto focused = edit && GetFocus() == edit;
-        ui::smooth_rounded(dc, box(content_left + 16, field_top, field_right - content_left - 16, field_height),
-                           colour::window, colour::field, focused ? colour::accent : colour::border, px(6));
+    void paint_path_panel(HDC dc, HWND edit, const wchar_t *caption, int top = panel_top, int height = panel_height,
+                          DiscState state = DiscState::empty) const {
+        panel(dc, top, height, colour::window, colour::border);
+        draw(dc, caption, content_left + 16, top + 12, content_width - 32, 18, strong, colour::text);
+        const bool focused = edit && GetFocus() == edit;
+        const auto border = state == DiscState::verified ? colour::success : state == DiscState::invalid ? colour::danger
+                                                         : focused ? colour::accent : colour::border;
+        ui::smooth_rounded(dc, box(content_left + 16, top + 36, field_right - content_left - 16, field_height),
+                           colour::window, colour::field, border, px(6));
     }
     void paint_content(HDC dc) const {
         ui::fill(dc, box(rail_width, body_top, client_width - rail_width, footer_top - body_top), colour::window);
@@ -504,18 +563,15 @@ class Wizard {
         if (page == version_page) {
             // The version cards are child controls; there is no path panel here.
         } else if (page == disc_page) {
-            paint_path_panel(dc, iso_edit, L"Disc image");
-            auto found = false;
-            if (iso_edit) {
-                std::error_code failure;
-                found = fs::is_regular_file(fs::path(text(iso_edit)), failure);
-            }
-            info(dc, rows, L"Disc image", found ? L"Found" : L"No file selected",
-                 found ? colour::success : colour::signal, found ? colour::text : colour::text_dim);
-            info(dc, rows + 28, L"Required", L"North American release (SLUS-208.48)", colour::text_dim);
+            paint_path_panel(dc, north_american.edit, L"North American disc (SLUS-20848)", panel_top, disc_panel_height,
+                             north_american.state);
+            paint_path_panel(dc, japanese.edit, L"Japanese language pack disc (SCPS-15038)", japanese_panel_top, disc_panel_height,
+                             japanese.state);
+            paragraph(dc, L"A new installation requires the North American disc. Use just the Japanese disc to add Japanese dialogue and microphone commands to an existing game. Support varies by scene.",
+                      content_left, japanese_panel_top + disc_panel_height + 16, content_width, small_font, colour::text_dim);
         } else if (page == location_page) {
             paint_path_panel(dc, destination_edit, L"Destination folder");
-            info(dc, rows, L"Space required", L"6 GB free during setup, about 5 GB installed", colour::text_dim);
+            info(dc, rows, L"Space required", options.iso.empty()?L"Uses the existing installation":L"6 GB free during setup, about 5 GB installed", colour::text_dim);
             if (space_known)
                 info(dc, rows + 28, L"Space available", space_note, space_ok ? colour::success : colour::danger,
                      space_ok ? colour::text : colour::danger);
@@ -524,14 +580,15 @@ class Wizard {
                      colour::text_dim);
             draw(dc,options.target==InstallTarget::steamdeck?L"Portable output":L"Shortcuts",content_left,panel_top+panel_height+20,content_width,20,strong,colour::text);
         } else if (page == review_page) {
-            const int top = panel_top, height = 24 + 5 * row_height;
+            const int top = panel_top, height = 24 + 6 * row_height;
             panel(dc, top, height, colour::card, colour::border);
             int y = top + 14;
-            summary(dc, y, L"Disc image", options.iso.wstring());
+            summary(dc, y, L"Base game", options.iso.empty()?L"Existing installation":options.iso.wstring());
+            summary(dc, y += row_height, L"Japanese language", options.japanese_iso.empty()?L"No new language pack":L"Dialogue and commands with English fallback");
             summary(dc, y += row_height, L"Destination", options.destination.wstring());
             summary(dc,y+=row_height,L"Platform",options.target==InstallTarget::steamdeck?L"Linux / Steam Deck (portable)":L"Windows");
             summary(dc, y += row_height, L"Shortcuts", shortcuts());
-            summary(dc, y += row_height, L"Disk space", L"6 GB free during setup, about 5 GB installed");
+            summary(dc, y += row_height, L"Disk space", options.iso.empty()?L"Uses the existing installation":L"6 GB free during setup, about 5 GB installed");
             paragraph(dc,
                       L"Setup checks your disc, installs the game and converts the original movies and audio. "
                       L"This takes a few minutes. Existing saves and settings are kept, and you can cancel until "
@@ -621,12 +678,19 @@ class Wizard {
                 SendMessageW(steamdeck_choice,BM_SETCHECK,options.target==InstallTarget::steamdeck?BST_CHECKED:BST_UNCHECKED,0);
                 return 0;
             }
-            if (source && (source == iso_edit || source == destination_edit)) {
+            if (source && (source == north_american.edit || source == japanese.edit || source == destination_edit)) {
                 auto code = HIWORD(wparam);
-                if (code == EN_CHANGE && source == destination_edit)
-                    refresh_space();
+                if (code == EN_CHANGE) {
+                    if (source == destination_edit) refresh_space();
+                    else {
+                        auto &field = source == north_american.edit ? north_american : japanese;
+                        const bool empty = text(source).empty();
+                        disc_status(field, empty ? DiscState::empty : DiscState::pending, empty ? L"" : L"Checking disc...");
+                        if (!SetTimer(window, disc_timer, 250, nullptr)) refresh_discs();
+                    }
+                }
                 if (code == EN_CHANGE || code == EN_SETFOCUS || code == EN_KILLFOCUS) {
-                    auto area = box(content_left, panel_top, content_width, panel_height);
+                    auto area = box(content_left, panel_top, content_width, page==disc_page?japanese_panel_top-panel_top+disc_panel_height:panel_height);
                     InvalidateRect(window, &area, FALSE);
                 }
                 return 0;
@@ -643,10 +707,12 @@ class Wizard {
             case cancel_id:
                 close();
                 break;
-            case iso_browse_id: {
-                auto value = browse_iso(window, text(iso_edit));
+            case iso_browse_id:
+            case japanese_browse_id: {
+                const auto edit = LOWORD(wparam)==iso_browse_id?north_american.edit:japanese.edit;
+                auto value = browse_iso(window, text(edit));
                 if (!value.empty())
-                    SetWindowTextW(iso_edit, value.c_str());
+                    SetWindowTextW(edit, value.c_str());
                 break;
             }
             case folder_browse_id:
@@ -687,12 +753,14 @@ class Wizard {
             show();
             return 0;
         case WM_TIMER:
-            update_time();
+            if (wparam == disc_timer && page == disc_page) refresh_discs();
+            if (wparam == clock_timer) update_time();
             return 0;
         case WM_CTLCOLORSTATIC: {
             auto dc = reinterpret_cast<HDC>(wparam);
             auto role = reinterpret_cast<LONG_PTR>(GetPropW(reinterpret_cast<HWND>(lparam), role_property));
-            SetTextColor(dc, role & role_dim ? colour::text_dim : colour::text);
+            SetTextColor(dc, role & role_verified ? colour::success : role & role_invalid ? colour::danger
+                                                  : role & role_dim ? colour::text_dim : colour::text);
             SetBkColor(dc, role & role_card ? colour::card : colour::window);
             return reinterpret_cast<LRESULT>(role & role_card ? card_brush : window_brush);
         }
@@ -820,12 +888,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         movie_worker = count > 1 && std::wstring_view(arguments[1]) == L"--convert-movie";
         if (movie_worker) {
             unattended = true;
-            require(count == 7, "Incomplete movie worker arguments");
+            require(count == 7 || (count == 8 && std::wstring_view(arguments[7]) == L"japanese"),
+                    "Incomplete movie worker arguments");
             if (SUCCEEDED(com))
                 CoUninitialize();
             com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             require(SUCCEEDED(com), "Cannot initialize movie worker COM services");
-            convert_movie(arguments[2], arguments[3], utf8(arguments[4]), utf8(arguments[5]), utf8(arguments[6]));
+            convert_movie(arguments[2], arguments[3], utf8(arguments[4]), utf8(arguments[5]), utf8(arguments[6]),
+                          count == 8 ? DiscRegion::japan : DiscRegion::north_america);
             if (SUCCEEDED(com))
                 CoUninitialize();
             return 0;
@@ -843,6 +913,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 unattended = true;
             } else if (argument == L"--iso")
                 options.iso = value();
+            else if (argument == L"--japanese-iso")
+                options.japanese_iso = value();
+            else if (argument == L"--remove-japanese-voices" || argument == L"--remove-japanese-language")
+                options.remove_japanese_voices = true;
             else if (argument == L"--destination")
                 options.destination = value();
             else if (argument == L"--platform") {
@@ -875,10 +949,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         }
         Json result;
         if (validate) {
-            require(!options.iso.empty(), "--validate-iso requires --iso");
-            Disc disc(options.iso);
+            require(options.iso.empty() != options.japanese_iso.empty(), "--validate-iso requires either --iso or --japanese-iso");
+            const bool japan = !options.japanese_iso.empty();
+            Disc disc(japan?options.japanese_iso:options.iso, japan?DiscRegion::japan:DiscRegion::north_america);
             result = disc.identity();
-            result["game"] = "SLUS_208.48";
+            result["game"] = japan?"SCPS_150.38":"SLUS_208.48";
             result["archive_files"] = disc.files().size();
         } else if (verify)
             result = verify_installation(verify_root);
@@ -890,10 +965,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             result = {
                 { "files", package.files().size() }, {"assets", recipe.at("assets").size()}, {"native", true}, {"platforms",Json::array({"windows","steamdeck"})}};
         } else if (unattended) {
-            if (options.iso.empty())
+            if (options.iso.empty() && options.japanese_iso.empty() && !options.remove_japanese_voices)
                 options.iso = find_iso();
-            require(!options.iso.empty() && !options.destination.empty(),
-                    "--install requires an ISO and --destination");
+            require(!options.destination.empty(), "--install requires --destination");
             result = perform_install(options, {});
         } else {
             Wizard application(std::move(options));

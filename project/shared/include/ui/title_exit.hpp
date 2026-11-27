@@ -1,5 +1,6 @@
 #pragma once
 #include "assets/flash.hpp"
+#include "ui/text_language.hpp"
 #include "platform/menu_input.hpp"
 
 namespace lifeline {
@@ -26,6 +27,6 @@ public:
     std::optional<unsigned> original_request()const{return original_request_;}
     void committed(){original_request_.reset();back_=false;}
     bool requested()const{return requested_;}
-    void render();
+    void render(TextLanguage language=TextLanguage::english);
 };
 }

@@ -15,14 +15,19 @@ void SpeechContext::language(const std::string& member){
     if(language_reset_)language_reset_();
 }
 void SpeechContext::select(const std::string& context,const std::string& words){
-    const auto model=resources_.find_raw(context).bytes;
+    const auto& source=resources_.find_raw(context);
+    const auto model=source.bytes;
     const auto& files=resources_.find_files(words);
     if(files.size()!=1 || files[0].conversion!="speech-vocabulary-v1" || !files[0].bytes)throw std::runtime_error("Speech context needs installed vocabulary");
     SpeechVocabulary validate(*files[0].bytes);
     if(acoustics_){OriginalSpeechData validate_model(*acoustics_,*model);}
-    model_=model;vocabulary_=files[0].bytes;name_=context;++revision_;
+    model_=model;vocabulary_=files[0].bytes;name_=context;
+    installed_paths_[0]=source.path;installed_paths_[1]=files[0].path;++revision_;
 }
-void SpeechContext::grammar(const std::string& member){grammar_.emplace(*resources_.find_raw(member).bytes);++revision_;}
+void SpeechContext::grammar(const std::string& member){
+    const auto& source=resources_.find_raw(member);
+    grammar_.emplace(*source.bytes);installed_paths_[2]=source.path;++revision_;
+}
 Bindings SpeechContext::bindings(){
     Bindings result;
     result.emplace(595,Binding{0,1,[this](const Invocation& c){

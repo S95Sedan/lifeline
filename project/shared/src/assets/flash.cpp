@@ -1,5 +1,6 @@
 #include "assets/flash.hpp"
 #include "ui/input_prompts.hpp"
+#include "ui/menu_text.hpp"
 #include <bit>
 #include <limits>
 #include <functional>
@@ -441,6 +442,8 @@ std::vector<FlashDraw> FlashPlayer::compose() const {
         }
         for (const auto& fill:movie_->shapes.at(shape_id).fills) {
             FlashDraw draw;draw.textured=fill.textured;draw.texture=fill.texture;
+            if(draw.textured&&movie_->japanese_menu)
+                if(const auto art=movie_->japanese_menu_art.find(draw.texture);art!=movie_->japanese_menu_art.end())draw.texture=art->second;
             const auto c=fill.color,m=layer.multiply,a=layer.add;
             const math::Vector4 color{std::clamp(c.x*m.x+a.x,0.0f,1.0f),std::clamp(c.y*m.y+a.y,0.0f,1.0f),
                 std::clamp(c.z*m.z+a.z,0.0f,1.0f),std::clamp(c.w*m.w+a.w,0.0f,1.0f)};
@@ -471,13 +474,16 @@ std::vector<FlashDraw> FlashPlayer::compose() const {
         if(!text.variable.empty()) {
             glyphs.clear();const auto value=text_values_->find(text.variable);
             if(value==text_values_->end()) return;
-            const auto& font=movie_->fonts.at(text.font);
             const auto& style=value->second;
             float x=text.bounds.x,y=text.bounds.y,width=style.width,height=style.height;
             float draw_width=width+float(style.horizontal_spacing);
             auto text_color=value->second.color;
             const auto prompted=text.variable=="text_tu0"?std::optional(input_prompt_text(text.variable,value->second.value)):std::nullopt;
-            const auto& content=prompted?*prompted:value->second.value;
+            const auto& original=prompted?*prompted:value->second.value;
+            const auto translated=movie_->japanese_menu&&movie_->japanese_menu_font&&!style.font?japanese_menu_content(original):std::string{};
+            const auto font_id=translated.empty()?style.font.value_or(text.font):*movie_->japanese_menu_font;
+            const auto& font=movie_->fonts.at(font_id);
+            const auto& content=translated.empty()?original:translated;
             for(std::size_t position=0;position<content.size();) {
                 unsigned character=static_cast<unsigned char>(content[position++]);
                 // Original 15c580..15c5b4: Shift-JIS lead bytes form a
@@ -531,11 +537,12 @@ std::vector<FlashDraw> FlashPlayer::compose() const {
                 }
                 if(character==' ') {x+=style.flags?width*.25f:width;}
                 else {
+                    if(font.wide_ascii&&character<128)character=wide_menu_code(character);
                     const auto found=std::find(font.characters.begin(),font.characters.end(),character);
                     // Original 0x15ca00 skips characters absent from this atlas.
                     if(found==font.characters.end()) continue;
                     const auto index=static_cast<unsigned>(found-font.characters.begin());
-                    glyphs.push_back({text.font,index,x+style.horizontal_offset,y,draw_width,height,text_color,true});
+                    glyphs.push_back({font_id,index,x+style.horizontal_offset,y,draw_width,height,text_color,true});
                     x+=(style.flags&1)?font.advances.at(index)*draw_width+float(style.horizontal_spacing):draw_width;
                 }
                 if(x>text.bounds.x+text.bounds.z) {x=text.bounds.x;y+=height+(character==' '?0:style.line_spacing);}

@@ -1,8 +1,14 @@
 #pragma once
 #include "assets/flash.hpp"
+#include "assets/asset_directory.hpp"
+#include "ui/font.hpp"
 #include <limits>
 
 namespace lifeline {
+enum class TitleLabel { start,new_game,load_game,options,bonus,quit,quit_question,yes,no };
+AssetImage japanese_title_text(const Font&,TitleLabel,unsigned width,unsigned height);
+void prepare_japanese_title_art(FlashMovie&,const AssetDirectory&);
+
 inline void prepare_title_exit_art(FlashMovie& movie){
     if(movie.title_exit_mask||movie.name!="tit_load.cf")return;
     const auto shifted=[](const AssetImage& source,float offset){
@@ -63,8 +69,16 @@ inline void extend_title_layout(const FlashMovie& movie,std::vector<FlashDraw>& 
             for(auto& v:quit->vertices){v.x=center+(v.x-center)*132.f/96.f;v.y+=15.5f;}
         }
         extend_title_layout(movie,draw,quit_selected);
+        if(movie.japanese_title&&draw.textured)
+            if(const auto found=movie.japanese_title_art.find(draw.texture);found!=movie.japanese_title_art.end())
+                draw.texture=found->second;
     }
     // Clone Bonus's actual draw, including its authored reveal opacity.
-    if(quit)draws.push_back(std::move(*quit));
+    if(quit){
+        if(movie.japanese_title)
+            if(const auto found=movie.japanese_title_art.find(quit->texture);found!=movie.japanese_title_art.end())
+                quit->texture=found->second;
+        draws.push_back(std::move(*quit));
+    }
 }
 }

@@ -1,5 +1,7 @@
 #include "ui/menus.hpp"
 #include "ui/settings_typography.hpp"
+#include "ui/font.hpp"
+#include "ui/menu_text.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -10,12 +12,13 @@ constexpr auto teal=settings_teal,white=settings_white;
 constexpr float row_step=32;
 std::string upper(std::string value){for(auto& c:value)c=char(std::toupper(static_cast<unsigned char>(c)));return value;}
 }
-OptionsController::OptionsController(const OptionsAssets& a,MenuSettings& s,AppConfig graphics,SDL_DisplayID display_id,Layout layout)
-    :assets_(&a),settings_(&s),layout_(layout),graphics_(graphics),pending_graphics_(graphics),ui_(a.movies.at("op_title.cf")){
+OptionsController::OptionsController(const OptionsAssets& a,MenuSettings& s,AppConfig graphics,SDL_DisplayID display_id,Layout layout,std::size_t japanese_voices,bool japanese_commands,const AssetDirectory* data)
+    :assets_(&a),settings_(&s),layout_(layout),graphics_(graphics),pending_graphics_(graphics),japanese_voices_(japanese_voices),japanese_commands_(japanese_commands),ui_(a.movies.at("op_title.cf")){
     if(platform::profile().fullscreen_only)graphics_.mode=pending_graphics_.mode=WindowMode::fullscreen;
     body_font_=ui_.texts.begin()->second.font;
     for(const auto& [key,text]:ui_.texts)if(text.variable=="text_op1")body_font_=text.font;
     caption_font_=add_settings_caption_font(ui_,body_font_);
+    if(data&&Font::installed(*data))japanese_font_=Font(*data).add_to(ui_);
     ui_.buttons.clear();ui_.timelines.clear();display(display_id?display_id:SDL_GetPrimaryDisplay());open_main();
 }
 void OptionsController::display(SDL_DisplayID id){
@@ -47,7 +50,7 @@ void OptionsController::select_window_resolution(){
     if(std::find(sizes.begin(),sizes.end(),current)==sizes.end())std::tie(pending_graphics_.width,pending_graphics_.height)=sizes.back();
 }
 bool OptionsController::select_fullscreen_resolution(){
-    if(fullscreen_resolutions_.empty()){const auto audio=pending_graphics_.audio;const auto devices=pending_graphics_.devices;pending_graphics_=graphics_;pending_graphics_.audio=audio;pending_graphics_.devices=devices;notice_="No fullscreen resolutions available for this display.";return false;}
+    if(fullscreen_resolutions_.empty()){pending_graphics_.mode=graphics_.mode;pending_graphics_.width=graphics_.width;pending_graphics_.height=graphics_.height;notice_="No fullscreen resolutions available for this display.";return false;}
     const std::pair current{pending_graphics_.width,pending_graphics_.height};
     if(std::find(fullscreen_resolutions_.begin(),fullscreen_resolutions_.end(),current)!=fullscreen_resolutions_.end())return true;
     auto resolution=fullscreen_resolutions_.back();
@@ -60,10 +63,10 @@ unsigned OptionsController::row_count()const{
     switch(page_){
     case Page::main:return 6;
     case Page::controls:return input_action_count+2;
-    case Page::display:return platform::profile().fullscreen_only?5:6;
+    case Page::display:return (platform::profile().fullscreen_only?5:6)+unsigned(japanese_font_.has_value());
     case Page::graphics:return 10;
-    case Page::sound:return 7;
-    case Page::microphone:return 4;
+    case Page::sound:return japanese_voices_?8:7;
+    case Page::microphone:return japanese_commands_?5:4;
     default:return 0;
     }
 }
@@ -75,7 +78,7 @@ void OptionsController::reveal_selection(){
 void OptionsController::open_main(){open(Page::main);}
 float OptionsController::settings_row_height()const{
     if(layout_==Layout::full_screen)return row_step;
-    return page_==Page::microphone?52.f:(page_==Page::graphics||page_==Page::display)?42.f:page_==Page::controls?32.f:38.f;
+    return page_==Page::microphone?(japanese_commands_?44.f:52.f):(page_==Page::graphics||page_==Page::display)?42.f:page_==Page::controls?32.f:38.f;
 }
 float OptionsController::settings_row_y(unsigned row)const{
     const bool panel=layout_==Layout::side_panel;
@@ -105,13 +108,13 @@ void OptionsController::refresh(){
     };
     const auto outline=[&](float x,float y,float w,float h,math::Vector4 c){shape(x,y,w,1,c);shape(x,y+h,w,1,c);shape(x,y,1,h,c);shape(x+w,y,1,h,c);};
     std::vector<std::pair<std::string,FlashTextValue>> values;
-    const auto text=[&](std::string value,float x,float y,float w,float width,float height,math::Vector4 color=teal,bool caption=true,bool fit=true){
-        const auto font=caption?caption_font_:body_font_;
-        if(caption)value=settings_caption(std::move(value));
+    const auto text=[&](std::string value,float x,float y,float w,float width,float height,math::Vector4 color=teal,bool caption=true,bool fit=true,std::optional<unsigned> font_override={}){
+        const auto translated=font_override?font_override:localized_font(value);
+        const auto font=translated.value_or(caption?caption_font_:body_font_);
+        if(caption&&!translated)value=settings_caption(std::move(value));
         width=std::min(width,height);
         // Fit long device names in their column without wrapping into the next row.
-        float extent=0;const auto& f=ui_.fonts.at(font);
-        for(unsigned char c:value){if(c=='\n'){extent=0;break;}if(c==' '){extent+=.25f;continue;}const auto found=std::find(f.characters.begin(),f.characters.end(),unsigned(c));if(found!=f.characters.end())extent+=f.advances[found-f.characters.begin()];}
+        const auto extent=menu_text_extent(value,ui_.fonts.at(font));
         if(fit&&extent*width>w)width=w/extent;
         const auto name="pc_"+std::to_string(id);FlashText t;t.variable=name;t.font=font;t.bounds={x,y,w,100};t.height=height;
         ui_.texts.emplace(id,std::move(t));FlashPlacement p;p.depth=id;p.shape=id;p.flags=2;ui_.frames[0].commands.push_back(p);
@@ -179,7 +182,8 @@ void OptionsController::refresh(){
     }
     shape(33,290,574,124,{0,.055f,.05f,1});outline(33,290,574,124,teal);
     text("MESSAGE",56,290,118,24,14);shape(33,304,574,1,teal);shape(154,290,1,14,teal);outline(597,295,5,5,teal);
-    text(!notice_.empty()?notice_:page_==Page::microphone&&!microphone_error_.empty()?"Microphone unavailable: "+microphone_error_:description,48,322,545,26,19,white,false);
+    auto [message,message_font]=settings_message(description,545,19,4);
+    text(std::move(message),48,322,545,19,19,white,false,false,message_font);
     text("Arrows / Wheel: Select   Enter: Set   Escape: Back",34,423,574,25,18,teal,false);
     root_=std::make_unique<FlashPlayer>(ui_);
     for(auto& [name,value]:values)root_->set_text(std::move(name),std::move(value.value),value.width,value.height,value.color);
@@ -201,11 +205,17 @@ void OptionsController::move(int horizontal,int vertical){
         if(page_==Page::sound&&row_==1)settings_->sound=1-settings_->sound;
         if(page_==Page::microphone&&row_==0)cycle(pending_graphics_.devices.microphone,microphone_devices_);
         if(page_==Page::microphone&&row_==1)pending_graphics_.devices.microphone_gain=unsigned(std::clamp(int(pending_graphics_.devices.microphone_gain)+direction*5,0,200));
+        if(page_==Page::microphone&&japanese_commands_&&row_==2)
+            pending_graphics_.command_language=pending_graphics_.command_language==CommandLanguage::english?CommandLanguage::japanese:CommandLanguage::english;
         if(page_==Page::sound&&row_>=2&&row_<=4){
             auto& audio=pending_graphics_.audio;
             auto& volume=row_==2?audio.fmv:row_==3?audio.dialogue:audio.music;
             volume=unsigned(std::clamp(int(volume)+direction*5,0,100));
             audio_preview_=row_==2?AudioBus::fmv:row_==3?AudioBus::dialogue:AudioBus::music;
+        }
+        if(page_==Page::sound&&japanese_voices_&&row_==5){
+            pending_graphics_.voice_language=pending_graphics_.voice_language==VoiceLanguage::english?VoiceLanguage::japanese:VoiceLanguage::english;
+            audio_preview_=AudioBus::dialogue;
         }
         if(page_==Page::display){
             const auto row=row_+(platform::profile().fullscreen_only?1u:0u);
@@ -220,6 +230,7 @@ void OptionsController::move(int horizontal,int vertical){
             }
             if(row==2)pending_graphics_.vsync=!pending_graphics_.vsync;
             if(row==3){pending_graphics_.aspect_ratio=AspectRatio((int(pending_graphics_.aspect_ratio)+direction+3)%3);display(display_);}
+            if(row==4&&japanese_font_)pending_graphics_.text_language=pending_graphics_.text_language==TextLanguage::english?TextLanguage::japanese:TextLanguage::english;
             refresh();return;
         }
         if(page_==Page::graphics){
@@ -249,8 +260,9 @@ void OptionsController::confirm(){
     }
     if(page_==Page::display){
         const auto row=row_+(platform::profile().fullscreen_only?1u:0u);
-        if(row<4){move(1,0);return;}
-        if(row==4){const AppConfig defaults;pending_graphics_.mode=defaults.mode;pending_graphics_.width=defaults.width;pending_graphics_.height=defaults.height;pending_graphics_.vsync=defaults.vsync;pending_graphics_.aspect_ratio=defaults.aspect_ratio;display(display_);refresh();}
+        const unsigned defaults_row=4+unsigned(japanese_font_.has_value());
+        if(row<defaults_row){move(1,0);return;}
+        if(row==defaults_row){const AppConfig defaults;pending_graphics_.mode=defaults.mode;pending_graphics_.width=defaults.width;pending_graphics_.height=defaults.height;pending_graphics_.vsync=defaults.vsync;pending_graphics_.aspect_ratio=defaults.aspect_ratio;display(display_);refresh();}
         else back();return;
     }
     if(page_==Page::graphics){
@@ -259,13 +271,15 @@ void OptionsController::confirm(){
         else back();return;
     }
     if(page_==Page::sound){
-        if(row_<5)move(1,0);
-        else if(row_==5){settings_->sound=MenuSettings{}.sound;pending_graphics_.audio={};pending_graphics_.devices.playback.clear();notice_="Default playback settings restored and saved.";refresh();}
+        const unsigned defaults=japanese_voices_?6:5;
+        if(row_<defaults)move(1,0);
+        else if(row_==defaults){settings_->sound=MenuSettings{}.sound;pending_graphics_.audio={};pending_graphics_.devices.playback.clear();pending_graphics_.voice_language=VoiceLanguage::english;notice_="Default playback settings restored and saved.";refresh();}
         else back();return;
     }
     if(page_==Page::microphone){
-        if(row_<2)move(1,0);
-        else if(row_==2){pending_graphics_.devices.microphone.clear();pending_graphics_.devices.microphone_gain=100;notice_="Default microphone settings restored and saved.";refresh();}
+        const unsigned defaults=japanese_commands_?3:2;
+        if(row_<defaults)move(1,0);
+        else if(row_==defaults){pending_graphics_.devices.microphone.clear();pending_graphics_.devices.microphone_gain=100;pending_graphics_.command_language=CommandLanguage::english;notice_="Default microphone settings restored and saved.";refresh();}
         else back();return;
     }
 }
@@ -281,9 +295,15 @@ void OptionsController::audio_preview_failed(const std::string& message){
 void OptionsController::display_failed(std::string message){
     const auto audio=pending_graphics_.audio;
     const auto devices=pending_graphics_.devices;
+    const auto language=pending_graphics_.voice_language;
+    const auto commands=pending_graphics_.command_language;
+    const auto text=pending_graphics_.text_language;
     pending_graphics_=graphics_;
     pending_graphics_.audio=audio;
     pending_graphics_.devices=devices;
+    pending_graphics_.voice_language=language;
+    pending_graphics_.command_language=commands;
+    pending_graphics_.text_language=text;
     notice_=std::move(message);refresh();
 }
 void OptionsController::audio_devices_failed(const AudioDeviceSettings& previous,const std::string& message){pending_graphics_.devices=previous;notice_="Audio device unavailable: "+message;refresh();}

@@ -2,6 +2,16 @@
 #include <set>
 
 namespace lifeline::setup {
+namespace {
+const char* executable_name(DiscRegion region) {
+    return region==DiscRegion::japan?"SCPS_150.38":"SLUS_208.48";
+}
+const char* executable_hash(DiscRegion region) {
+    return region==DiscRegion::japan?
+        "1ff190d13f76d6b1f6d2472f3c8d6a096bdbafbe2e6c54f0a4579f7972d932d6":
+        "328fd73a894138ff1cadae140d8615da3fc6c684f127c58be044b06d664b2dc6";
+}
+}
 Bytes Disc::read(std::uint64_t offset, std::uint64_t size) {
     require(offset <= total && size <= total - offset && size <= 1024ull * 1024 * 1024,
             "ISO file extent is invalid");
@@ -12,7 +22,7 @@ Bytes Disc::read(std::uint64_t offset, std::uint64_t size) {
     require(stream.gcount() == std::streamsize(size), "The source ISO is incomplete");
     return result;
 }
-Disc::Disc(const fs::path &iso) : stream(iso, std::ios::binary) {
+Disc::Disc(const fs::path &iso, DiscRegion region) : stream(iso, std::ios::binary), region_(region) {
     require(bool(stream), "Cannot open the Lifeline ISO");
     total = fs::file_size(iso);
     auto volume = read(16 * 2048, 2048);
@@ -38,13 +48,21 @@ Disc::Disc(const fs::path &iso) : stream(iso, std::ios::binary) {
         }
         p += n;
     }
-    require(root.contains("SLUS_208.48") && root.contains("OS.FAT") && root.contains("OS.SNP"),
-            "Use the supported North American Lifeline disc (SLUS_208.48)");
-    auto executable_extent = root.at("SLUS_208.48");
+    const auto exe=executable_name(region);
+    const bool japan = region == DiscRegion::japan;
+    const auto other = executable_name(japan ? DiscRegion::north_america : DiscRegion::japan);
+    if (!root.contains(exe) && root.contains(other))
+        throw std::runtime_error(japan ? "This is SLUS-20848. Use the North American field."
+                                       : "This is SCPS-15038. Use the Japanese field.");
+    require(root.contains(exe), japan ? "Choose the Japanese disc (SCPS-15038)."
+                                     : "Choose the North American disc (SLUS-20848).");
+    require(root.contains("OS.FAT") && root.contains("OS.SNP"), "The ISO is missing the game archives.");
+    auto executable_extent = root.at(exe);
     require(executable_extent.size <= 32 * 1024 * 1024, "Unsupported executable extent");
     elf = read(executable_extent.offset, executable_extent.size);
-    require(sha256(elf) == "328fd73a894138ff1cadae140d8615da3fc6c684f127c58be044b06d664b2dc6",
-            "Unsupported Lifeline disc revision");
+    require(sha256(elf) == executable_hash(region),
+            japan ? "Unsupported Japanese disc revision (SCPS-15038)."
+                  : "Unsupported North American disc revision (SLUS-20848).");
     auto fat_extent = root.at("OS.FAT");
     require(fat_extent.size <= 16 * 1024 * 1024, "Game directory is too large");
     auto fat = read(fat_extent.offset, fat_extent.size);
@@ -94,7 +112,7 @@ Bytes Disc::file(const std::string &key) {
 }
 Json Disc::identity() const {
     return Json{{"iso_bytes", total},
-                {"elf_sha256", "328fd73a894138ff1cadae140d8615da3fc6c684f127c58be044b06d664b2dc6"}};
+                {"elf_sha256", executable_hash(region_)}};
 }
 std::map<std::string, Bytes> archive_members(View data) {
     require(data.size() >= 16 && fixed_string(data, 0, 3) == "arc" && u32(data, 4) == 0x10000,

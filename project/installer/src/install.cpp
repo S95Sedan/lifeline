@@ -1,5 +1,7 @@
 #include "install.hpp"
 #include "converters.hpp"
+#include "japanese_commands.hpp"
+#include "japanese_dialogue.hpp"
 #include <shlobj.h>
 #include <chrono>
 #include <set>
@@ -8,6 +10,15 @@
 
 namespace lifeline::setup {
 namespace {
+bool japanese_asset(const Json &record) {
+    const auto conversion = record.value("conversion", "");
+    return conversion == japanese_voice_conversion || conversion == japanese_catalog_conversion ||
+           conversion == japanese_movie_conversion ||
+           conversion == japanese_title_font_conversion || conversion == japanese_title_movie_conversion ||
+           conversion == japanese_inventory_conversion ||
+           japanese_command_asset(record);
+}
+
 std::wstring lower(std::wstring text) {
     std::transform(text.begin(), text.end(), text.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
     return text;
@@ -180,7 +191,7 @@ std::wstring command_argument(std::wstring_view text) {
 }
 void movie_process(const fs::path &iso, const fs::path &movies,
                    const std::string &name, const std::string &archive, const std::string &member,
-                   const Report &report, int progress) {
+                   const Report &report, int progress, bool japanese = false) {
     auto converter = executable_path();
     std::wstring command;
     for (const auto &argument : {converter.wstring(), std::wstring(L"--convert-movie"), iso.wstring(),
@@ -189,6 +200,7 @@ void movie_process(const fs::path &iso, const fs::path &movies,
             command += L' ';
         command += command_argument(argument);
     }
+    if (japanese) command += L" japanese";
     struct Handle {
         HANDLE value = INVALID_HANDLE_VALUE;
         ~Handle() {
@@ -263,6 +275,41 @@ void movie_process(const fs::path &iso, const fs::path &movies,
     }
     report.update(L"Prepared movie: " + wide(name), progress);
 }
+
+void install_japanese_title_movie(const fs::path &iso, const fs::path &data, const InstalledFiles &previous,
+                                  InstalledFiles &installed, FileTransaction &transaction, const Report &report) {
+    const std::string prefix = "media/movies/japanese/ts00";
+    constexpr const char *extensions[]{".mp4", ".txt", ".json", ".aperture"};
+    bool reuse = true;
+    for (const auto *extension : extensions) {
+        const auto name = prefix + extension;
+        const auto path = safe_path(data, name);
+        const auto old = previous.find(name);
+        if (!fs::exists(path)) {
+            reuse = false;
+            continue;
+        }
+        require(old != previous.end() && old->second.value("conversion", "") == japanese_title_movie_conversion &&
+                    fs::is_regular_file(path) && file_sha256(path) == old->second.at("sha256").get<std::string>(),
+                "A modified or unowned title movie file would be overwritten: " + name);
+        reuse &= old->second.value("source_sha256", "") == japanese_title_movie_hash;
+    }
+    if (!reuse) {
+        for (const auto *extension : extensions) transaction.protect(safe_path(data, prefix + extension));
+        movie_process(fs::absolute(iso), data / L"media/movies/japanese", "ts00", japanese_title_movie_archive, "",
+                      report, 80, true);
+    }
+    for (const auto *extension : extensions) {
+        const auto name = prefix + extension;
+        const auto path = safe_path(data, name);
+        require(fs::is_regular_file(path) && fs::file_size(path) > 0, "Incomplete Japanese title movie");
+        installed[name] = reuse ? previous.at(name) :
+            Json{{"path", name}, {"archive", japanese_title_movie_archive}, {"member", "ts00.is"},
+                 {"conversion", japanese_title_movie_conversion}, {"source_sha256", japanese_title_movie_hash},
+                 {"bytes", fs::file_size(path)}, {"sha256", file_sha256(path)}};
+    }
+}
+
 bool reusable_movie(const fs::path &cache, const std::string &name,
                     const std::string &source_hash, const std::string &identity) {
     if (cache.empty())
@@ -345,7 +392,7 @@ std::vector<std::string> shortcuts(const fs::path &root, bool desktop, bool menu
     return result;
 }
 } // namespace
-fs::path validate_destination(const fs::path &destination, const fs::path &iso) {
+fs::path validate_destination(const fs::path &destination, const fs::path &iso, const fs::path &japanese_iso) {
     require(!destination.empty(), "Choose an installation folder");
     auto root = fs::absolute(destination).lexically_normal();
     require(root != root.root_path(), "Choose a game folder rather than a drive root");
@@ -353,8 +400,9 @@ fs::path validate_destination(const fs::path &destination, const fs::path &iso) 
         require(!reparse(part), "Choose a folder without symbolic links or junctions");
         require(lower(part.filename().wstring()) != L"sources", "The sources folder is read-only");
     }
-    require(!inside(fs::absolute(iso), root),
-            "Choose an installation folder that does not contain the source ISO");
+    for (const auto *source : {&iso, &japanese_iso})
+        require(source->empty() || !inside(fs::absolute(*source), root),
+                "Choose an installation folder that does not contain a source ISO");
     require(!(fs::exists(root / L"sources") && fs::exists(root / L"project")),
             "Choose a separate game folder rather than the project root");
     require(!fs::exists(root) || fs::is_directory(root), "The installation folder is already a file");
@@ -366,6 +414,10 @@ Json verify_installation(const fs::path &data, const Report &report) {
             "Unsupported installed manifest");
     std::uint64_t total = 0;
     std::set<std::wstring> paths;
+    InstalledFiles files;
+    std::set<std::string> base_voices, japanese_voices;
+    bool has_catalog = false;
+    unsigned japanese_movies = 0;
     unsigned count = 0;
     for (const auto &record : manifest.at("assets")) {
         report.checkpoint();
@@ -376,9 +428,37 @@ Json verify_installation(const fs::path &data, const Report &report) {
                     file_sha256(path) == record.at("sha256").get<std::string>(),
                 "Installed resource failed verification: " + name);
         total += fs::file_size(path);
+        files.emplace(name, record);
+        const auto conversion = record.value("conversion", "");
+        if (conversion == "voice-wav-v1") base_voices.insert(name);
+        if (conversion == japanese_voice_conversion) japanese_voices.insert(name);
+        if (conversion == japanese_movie_conversion) ++japanese_movies;
+        if (conversion == japanese_catalog_conversion) {
+            require(name == japanese_catalog, "Unexpected Japanese voice catalog path");
+            has_catalog = true;
+        }
         ++count;
     }
-    return Json{{"assets", count}, {"bytes", total}};
+    std::set<std::string> mapped;
+    if (has_catalog) {
+        std::ifstream catalog(safe_path(data, japanese_catalog), std::ios::binary);
+        std::string line;
+        require(bool(std::getline(catalog, line)) && line == japanese_header, "Invalid Japanese voice catalog");
+        while (std::getline(catalog, line)) {
+            const auto tab = line.find('\t');
+            require(tab != std::string::npos, "Invalid Japanese voice catalog row");
+            const auto from = line.substr(0, tab), to = line.substr(tab + 1);
+            require(base_voices.contains(from) && mapped.insert(from).second &&
+                    (base_voices.contains(to) || japanese_voices.contains(to)),
+                    "Japanese voice catalog refers to an unowned or invalid recording");
+        }
+        require(catalog.eof() && !mapped.empty(), "Empty or unreadable Japanese voice catalog");
+    }
+    require(has_catalog || japanese_voices.empty(), "Missing Japanese voice catalog");
+    return Json{{"assets", count}, {"bytes", total}, {"japanese_voice_cues", mapped.size()},
+                {"japanese_voice_files", japanese_voices.size()},
+                {"japanese_movie_soundtracks", japanese_movies},
+                {"japanese_command_contexts", verify_japanese_commands(data, files)}};
 }
 Json perform_install(const InstallOptions &options, const Report &report) {
     auto started = std::chrono::steady_clock::now();
@@ -389,16 +469,26 @@ Json perform_install(const InstallOptions &options, const Report &report) {
         timings[name] = std::chrono::duration<double>(now-phase_started).count();
         phase_started = now;
     };
-    report.update(L"Validate the original Lifeline disc", 1);
-    Disc disc(options.iso);
-    auto root = validate_destination(options.destination, options.iso);
+    report.update(L"Validate the Lifeline disc images", 1);
+    require(options.japanese_iso.empty() || !options.remove_japanese_voices,
+            "Choose either to add or to remove Japanese voices");
+    std::optional<Disc> disc, japanese_disc;
+    if (!options.iso.empty()) disc.emplace(options.iso);
+    if (!options.japanese_iso.empty()) japanese_disc.emplace(options.japanese_iso, DiscRegion::japan);
+    require(disc || japanese_disc || options.remove_japanese_voices,
+            "Choose a North American disc to install Lifeline");
+    auto root = validate_destination(options.destination, options.iso, options.japanese_iso);
     auto package = Package::embedded();
     auto recipe = Json::parse(package.get("recipe.json"));
     require(recipe.at("recipe_version") == 1 && recipe.at("layout_version") == 2,
             "Unsupported native installation plan");
+    const auto source = disc ? disc->identity() : recipe.at("source");
+    require(disc || fs::is_regular_file(root / L"data/manifest.json"),
+            "A fresh installation requires the North American disc (SLUS-20848)");
     fs::create_directories(root);
     Lock lock(root);
     std::map<std::string, Json> previous;
+    Json japanese_source;
     Json program_state = {{"files", Json::array()}};
     if (fs::exists(root / L"installation.json")) {
         require(!reparse(root / L"installation.json"),
@@ -438,6 +528,10 @@ Json perform_install(const InstallOptions &options, const Report &report) {
         auto old = read_json(root / L"data/manifest.json");
         require(old.at("layout_version") == 2 && old.at("game") == "SLUS_208.48",
                 "Unsupported previous installed layout");
+        if (!disc)
+            require(old.at("source").at("elf_sha256") == source.at("elf_sha256"),
+                    "The existing install must come from the supported North American disc");
+        japanese_source = old.value("japanese_voice_source", Json{});
         for (const auto &record : old.at("assets"))
             previous.emplace(record.at("path"), record);
     }
@@ -447,8 +541,8 @@ Json perform_install(const InstallOptions &options, const Report &report) {
     while (!fs::exists(parent))
         parent = parent.parent_path();
     ULARGE_INTEGER free{};
-    require(GetDiskFreeSpaceExW(parent.c_str(), &free, nullptr, nullptr) &&
-                free.QuadPart >= 6ull * 1024 * 1024 * 1024,
+    require(!disc || (GetDiskFreeSpaceExW(parent.c_str(), &free, nullptr, nullptr) &&
+                free.QuadPart >= 6ull * 1024 * 1024 * 1024),
             "Setup requires at least 6 GiB of free space");
     FileTransaction transaction;
     auto data = root / L"data";
@@ -494,7 +588,24 @@ Json perform_install(const InstallOptions &options, const Report &report) {
         };
         for (const auto &record : recipe.at("assets"))
             archives[record.at("archive")].push_back(record);
-        for (const auto &[archive, all_records] : archives) {
+        if (!disc) {
+            report.update(L"Check the existing North American installation", 5);
+            for (const auto &record : recipe.at("assets")) {
+                report.checkpoint();
+                const auto path = record.at("path").get<std::string>();
+                const auto old = previous.find(path);
+                const auto conversion = record.value("conversion", "raw");
+                require(old != previous.end() && old->second.value("conversion", "raw") == conversion &&
+                            (conversion.starts_with("movie-") ?
+                                old->second.at("source_sha256") == record.at("source_sha256") :
+                                old->second.at("sha256") == record.at("sha256")),
+                        "The existing installation needs a base update from the North American disc: " + path);
+                installed.emplace(path, old->second);
+                ++done;
+                ++reused_assets;
+            }
+        }
+        if (disc) for (const auto &[archive, all_records] : archives) {
             report.update(L"Install game resources: " + wide(archive),
                           5 + int(70 * done / std::max<std::size_t>(1, total)));
             std::vector<Json> records;
@@ -528,10 +639,10 @@ Json perform_install(const InstallOptions &options, const Report &report) {
             }
             if (archive == "SLUS_208.48") {
                 for (const auto &record : records)
-                    save(record, normalization(disc.executable()));
+                    save(record, normalization(disc->executable()));
                 continue;
             }
-            auto raw = disc.file(archive);
+            auto raw = disc->file(archive);
             std::map<std::string, Bytes> members;
             if (suffix(archive) == ".a")
                 members = archive_members(raw);
@@ -613,7 +724,7 @@ Json perform_install(const InstallOptions &options, const Report &report) {
                     if (!converted.contains(key)) {
                         Bytes tail;
                         if (record.contains("stream_source"))
-                            tail = disc.file(record.at("stream_source"));
+                            tail = disc->file(record.at("stream_source"));
                         converted[key] = voice_bank(member(names.front()), tail);
                     }
                     save(record, converted.at(key).at(filename(name)));
@@ -746,19 +857,41 @@ Json perform_install(const InstallOptions &options, const Report &report) {
         }
         finish_phase("movies_seconds");
         require(done == total, "The installation plan was not completed");
+        if (japanese_disc) {
+            const auto save_language_file = [&](Json record, const Bytes &output) { save(std::move(record), output, false); };
+            report.update(L"Install Japanese gameplay dialogue", 79);
+            install_japanese_dialogue(*japanese_disc, installed, save_language_file, report);
+            report.update(L"Install Japanese cinematic audio", 80);
+            install_japanese_movie_audio(*japanese_disc, installed, save_language_file, report);
+            report.update(L"Install the Japanese title menu and trailer", 80);
+            install_japanese_title_movie(options.japanese_iso, data, previous, installed, transaction, report);
+            install_japanese_inventory(*japanese_disc,save_language_file);
+            report.update(L"Install compatible Japanese microphone commands", 81);
+            install_japanese_commands(*japanese_disc, data, installed, save_language_file, report);
+            japanese_source = japanese_disc->identity();
+        } else if (options.remove_japanese_voices) {
+            japanese_source = nullptr;
+        } else {
+            for (const auto &[path,record] : previous)
+                if (japanese_asset(record)) installed.emplace(path, record);
+        }
         Json manifest = {{"format", 1},
                          {"layout_version", 2},
                          {"game", "SLUS_208.48"},
-                         {"source", disc.identity()},
+                         {"source", source},
                          {"assets", Json::array()},
                          {"deferred", recipe.value("deferred", Json::array())}};
+        if (!japanese_source.is_null()) manifest["japanese_voice_source"] = japanese_source;
         for (auto &[_, record] : installed)
             manifest["assets"].push_back(record);
         for (const auto &[name, record] : previous)
             if (!installed.contains(name)) {
                 auto path = safe_path(data, name);
-                if (fs::is_regular_file(path) && file_sha256(path) == record.at("sha256").get<std::string>())
-                    transaction.remove(path);
+                if (fs::is_regular_file(path)) {
+                    const bool unchanged = file_sha256(path) == record.at("sha256").get<std::string>();
+                    require(unchanged || !japanese_asset(record), "A modified Japanese language file cannot be removed: " + name);
+                    if (unchanged) transaction.remove(path);
+                }
             }
         transaction.text(data / L"manifest.json", manifest.dump(2) + "\n");
         report.update(L"Verify the installed game data", 85);
@@ -768,7 +901,7 @@ Json perform_install(const InstallOptions &options, const Report &report) {
                       {"product", "LifelineNative"},
                       {"version", "0.1.0"},
                       {"platform", target_name(options.target)},
-                      {"source", disc.identity()},
+                      {"source", source},
                       {"files", Json::array()}};
         if (fs::exists(root / L"licenses"))
             check_tree(root / L"licenses");
@@ -799,8 +932,8 @@ Json perform_install(const InstallOptions &options, const Report &report) {
             report.status(L"Finish the verified installation", 97);
         result["warnings"] = Json::array();
         try {
-            auto links = options.target==InstallTarget::windows?shortcuts(root, options.desktop, options.start_menu):std::vector<std::string>{};
-            state["shortcuts"] = links;
+            if (!disc) state["shortcuts"] = program_state.value("shortcuts", Json::array());
+            else state["shortcuts"] = options.target==InstallTarget::windows?shortcuts(root, options.desktop, options.start_menu):std::vector<std::string>{};
         } catch (const std::exception &error) {
             result["warnings"].push_back(
                 std::string("Installed successfully, but a shortcut could not be created: ") + error.what());

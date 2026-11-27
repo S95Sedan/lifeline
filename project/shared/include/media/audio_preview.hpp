@@ -1,6 +1,7 @@
 #pragma once
 #include "assets/asset_directory.hpp"
 #include "media/audio_settings.hpp"
+#include "media/voice_language.hpp"
 #include <memory>
 
 namespace lifeline {
@@ -9,7 +10,7 @@ class AudioPreview {
 public:
     explicit AudioPreview(const AssetDirectory&);
     ~AudioPreview();
-    void play(AudioBus);
+    void play(AudioBus,VoiceLanguage=VoiceLanguage::english);
     void update();
     void stop();
     bool playing()const noexcept;

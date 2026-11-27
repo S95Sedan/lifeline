@@ -7,6 +7,7 @@
 namespace lifeline::script {
 class Movies {
     AssetDirectory assets_;
+    VoiceLanguage voice_language_=VoiceLanguage::english;
     bool silent_,draw_=true,paused_=false;
     bool skip_next_=false,debug_completed_=false;
     std::uint64_t fullscreen_generation_=0,pending_skip_generation_=0;
@@ -33,6 +34,7 @@ class Movies {
 public:
     explicit Movies(const AssetDirectory& assets,bool silent=false):assets_(assets),silent_(silent){}
     ~Movies();
+    void voice_language(VoiceLanguage value){voice_language_=value;}
     void audio_channels(std::function<int()> reserve,std::function<void(int)> release){reserve_audio_=std::move(reserve);release_audio_=std::move(release);}
     Bindings bindings();
     void skip_next_cinematic(){skip_next_=true;} // Explicit debug entry only.

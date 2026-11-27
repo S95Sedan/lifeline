@@ -71,7 +71,7 @@ void VoiceBank::advance(){
             const int queued=SDL_GetAudioStreamQueued(channel.stream.get());
             if(queued<0)throw std::runtime_error(SDL_GetError());
             const auto consumed=channel.source_bytes-std::min(channel.source_bytes,unsigned(queued));
-            face_tick_=unsigned(std::uint64_t(consumed)*60/(13230*2));
+            if(channel.rate)face_tick_=unsigned(std::uint64_t(consumed)*60/(channel.rate*2));
         }
     }
     if(face_channel_&&playing(channels_[*face_channel_]))advance_face();
@@ -82,7 +82,7 @@ void VoiceBank::advance(){
         face_->poses[1]=face_->poses[0];face_->poses[3]=face_->poses[2];face_->first_weight=face_->second_weight=0;
     }
     for(unsigned slot=0;slot<channels_.size();++slot){auto& channel=channels_[slot];
-        if(channel.silent_samples)channel.silent_samples=channel.silent_samples>13230?channel.silent_samples-13230:0;
+        if(channel.silent_samples)channel.silent_samples=channel.silent_samples>channel.rate?channel.silent_samples-channel.rate:0;
         if(channel.active && !playing(channel)){if(face_channel_==slot)face_channel_.reset();release(channel);}
     }
 }
@@ -94,20 +94,25 @@ void VoiceBank::play(unsigned id){
     // 1630bc..1630d0 skips zero-length directory entries; 1632b4..1632c8
     // returns without starting playback when the cue search is exhausted.
     const auto found=recordings_.find(id);if(found==recordings_.end())return;
-    const auto bytes=found->second;SDL_AudioSpec spec{};Uint8* raw=nullptr;Uint32 size=0;
+    const auto bytes=recording(id);SDL_AudioSpec spec{};Uint8* raw=nullptr;Uint32 size=0;
     auto* input=SDL_IOFromConstMem(bytes->data(),bytes->size());
     if(!input || !SDL_LoadWAV_IO(input,true,&spec,&raw,&size))throw std::runtime_error(SDL_GetError());
     std::unique_ptr<Uint8,decltype(&SDL_free)> data(raw,SDL_free);
-    if(spec.freq!=13230 || spec.channels!=1 || spec.format!=SDL_AUDIO_S16 || !size)throw std::runtime_error("Invalid installed voice format");
+    if((spec.freq!=13230 && spec.freq!=48000) || spec.channels!=1 || spec.format!=SDL_AUDIO_S16 || !size || size%2)
+        throw std::runtime_error("Invalid installed voice format");
+    auto& channel=channels_[slot];
+    auto& stream=channel.stream;
+    if(stream && channel.rate!=unsigned(spec.freq) && !SDL_SetAudioStreamFormat(stream.get(),&spec,nullptr))
+        throw std::runtime_error(SDL_GetError());
+    channel.rate=unsigned(spec.freq);
     if(select_face(*bytes))face_channel_=slot;
-    channels_[slot].source_bytes=size;
-    if(silent_){channels_[slot].silent_samples=std::uint64_t(size/2)*60;channels_[slot].active=true;current_=slot;voice_=id;return;}
-    auto& stream=channels_[slot].stream;
+    channel.source_bytes=size;
+    if(silent_){channel.silent_samples=std::uint64_t(size/2)*60;channel.active=true;current_=slot;voice_=id;return;}
     if(!stream)stream=open_audio_stream(AudioBus::dialogue,spec);
     if(!stream || !SDL_PutAudioStreamData(stream.get(),raw,int(size)) || !SDL_FlushAudioStream(stream.get()) || !SDL_ResumeAudioStreamDevice(stream.get())){
         const std::string error=SDL_GetError();if(stream)SDL_ClearAudioStream(stream.get());throw std::runtime_error(error);
     }
-    channels_[slot].active=true;current_=slot;voice_=id;
+    channel.active=true;current_=slot;voice_=id;
 }
 void VoiceBank::select(const std::string& member){
     // Original 162be0..162c04 stores the nullable resource lookup and returns
@@ -115,12 +120,12 @@ void VoiceBank::select(const std::string& member){
     // entry_021 deliberately selects its unloaded bank during battle teardown.
     const auto* files=resources_.find_loaded_files(member);
     if(!files){recordings_.clear();name_.clear();return;}
-    std::map<unsigned,std::shared_ptr<const Bytes>> selected;
+    std::map<unsigned,ResourceFile> selected;
     for(const auto& file:*files){
         if(file.conversion!="voice-wav-v1" || !file.bytes)throw std::runtime_error("Voice bank needs installed WAV conversion");
         const auto path=std::filesystem::path(file.path);const auto stem=path.stem().string();unsigned id=0;
         const auto parsed=std::from_chars(stem.data(),stem.data()+stem.size(),id);
-        if(path.extension()!=".wav" || parsed.ec!=std::errc{} || parsed.ptr!=stem.data()+stem.size() || stem.empty() || !selected.emplace(id,file.bytes).second)throw std::runtime_error("Invalid installed voice identifier");
+        if(path.extension()!=".wav" || parsed.ec!=std::errc{} || parsed.ptr!=stem.data()+stem.size() || stem.empty() || !selected.emplace(id,file).second)throw std::runtime_error("Invalid installed voice identifier");
         const auto& data=*file.bytes;
         if(data.size()<44 || std::string(data.begin(),data.begin()+4)!="RIFF" || std::string(data.begin()+8,data.begin()+12)!="WAVE")throw std::runtime_error("Invalid installed voice recording");
     }
@@ -129,7 +134,13 @@ void VoiceBank::select(const std::string& member){
 }
 std::shared_ptr<const Bytes> VoiceBank::recording(unsigned id)const{
     const auto found=recordings_.find(id);if(found==recordings_.end())throw std::runtime_error("Missing voice cue "+std::to_string(id)+" in "+name_);
-    return found->second;
+    const auto& recording=found->second;
+    if(language_==VoiceLanguage::japanese){
+        const auto alternate=japanese_.find(recording.path);
+        if(alternate!=japanese_.end()&&alternate->second!=recording.path&&resources_.asset_directory().file_exists(alternate->second))
+            return std::make_shared<const Bytes>(resources_.asset_directory().read(alternate->second));
+    }
+    return recording.bytes;
 }
 Bindings VoiceBank::bindings(){
     Bindings result;

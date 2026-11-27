@@ -3,6 +3,7 @@
 #include "assets/resources.hpp"
 #include "speech/command_grammar.hpp"
 #include "speech/vocabulary.hpp"
+#include "speech/japanese_commands.hpp"
 #include <algorithm>
 
 namespace lifeline::script {
@@ -11,6 +12,7 @@ class SpeechContext {
     std::shared_ptr<const Bytes> model_,vocabulary_,acoustics_;
     std::optional<CommandGrammar> grammar_;
     std::string name_;
+    JapaneseCommandCatalog::BaseKey installed_paths_;
     unsigned revision_=0;
     std::function<void()> language_reset_;
     std::array<std::int32_t,4> parameters_{};
@@ -26,6 +28,7 @@ public:
     unsigned revision()const{return revision_;}
     bool ready()const{return model_&&vocabulary_&&grammar_.has_value();}
     const std::string& name()const{return name_;}
+    const auto& installed_paths()const{return installed_paths_;}
     const Bytes& model()const{return *model_;}
     SpeechVocabulary vocabulary()const{return SpeechVocabulary(*vocabulary_);}
     const CommandGrammar& grammar()const{return grammar_.value();}

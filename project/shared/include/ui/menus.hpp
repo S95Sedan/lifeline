@@ -2,6 +2,7 @@
 #include "assets/flash.hpp"
 #include <array>
 #include <filesystem>
+#include <string_view>
 #include "platform/bindings.hpp"
 #include "app/config.hpp"
 
@@ -32,11 +33,14 @@ private:
     unsigned column_=0;
     Layout layout_=Layout::full_screen;
     AppConfig graphics_,pending_graphics_;
+    std::size_t japanese_voices_;
+    bool japanese_commands_;
     SDL_DisplayID display_=0;
     std::pair<int,int> output_resolution_{0,0};
     std::vector<std::pair<int,int>> resolutions_,borderless_resolutions_,fullscreen_resolutions_;
     FlashMovie ui_;
     unsigned body_font_=0,caption_font_=0;
+    std::optional<unsigned> japanese_font_;
     std::string notice_;
     std::optional<AudioBus> audio_preview_;
     std::vector<AudioDeviceChoice> playback_devices_,microphone_devices_;
@@ -50,6 +54,8 @@ private:
     void open_main();
     void refresh();
     void refresh_panel();
+    std::pair<std::string,std::optional<unsigned>> settings_message(std::string_view help,float width,float size,unsigned lines)const;
+    std::optional<unsigned> localized_font(std::string& text)const;
     struct SettingsRow {std::string label,value,help;};
     std::vector<SettingsRow> settings_rows()const;
     void open(Page);
@@ -58,7 +64,7 @@ private:
     unsigned row_count() const;
     void reveal_selection();
 public:
-    OptionsController(const OptionsAssets&,MenuSettings&,AppConfig graphics={},SDL_DisplayID display=0,Layout layout=Layout::full_screen);
+    OptionsController(const OptionsAssets&,MenuSettings&,AppConfig graphics={},SDL_DisplayID display=0,Layout layout=Layout::full_screen,std::size_t japanese_voices=0,bool japanese_commands=false,const AssetDirectory* data=nullptr);
     void advance();
     void display(SDL_DisplayID);
     void move(int horizontal,int vertical);

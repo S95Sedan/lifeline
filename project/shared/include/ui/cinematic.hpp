@@ -1,5 +1,6 @@
 #pragma once
 #include "assets/asset_directory.hpp"
+#include "media/voice_language.hpp"
 #include <SDL3/SDL.h>
 #include <memory>
 #include <cstdint>
@@ -10,7 +11,7 @@ class Cinematic {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 public:
-    Cinematic(const AssetDirectory&,SDL_Renderer*,const std::string& name,bool capture=false,unsigned frame=0,bool mono=false);
+    Cinematic(const AssetDirectory&,SDL_Renderer*,const std::string& name,bool capture=false,unsigned frame=0,bool mono=false,VoiceLanguage language=VoiceLanguage::english);
     ~Cinematic();
     bool advance();
     bool skip_section(); // True when another section remains playing.

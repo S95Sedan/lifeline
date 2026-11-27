@@ -14,7 +14,7 @@ struct Cinematic::Impl {
     unsigned current=~0u;
     static inline std::atomic<std::uint64_t> generations{std::uint64_t(1)<<63};
     std::uint64_t generation=++generations;
-    Impl(const AssetDirectory& a,SDL_Renderer* r,const std::string& n,bool c,unsigned f,bool m):renderer(r),playback(a,n,c,f,m){
+    Impl(const AssetDirectory& a,SDL_Renderer* r,const std::string& n,bool c,unsigned f,bool m,VoiceLanguage language):renderer(r),playback(a,n,c,f,m,false,true,1.f,language){
         const auto& picture=playback.image();
         texture.reset(SDL_CreateTexture(r,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,picture.width,picture.height));checked(bool(texture));
         checked(SDL_SetTextureScaleMode(texture.get(),SDL_SCALEMODE_LINEAR));
@@ -31,7 +31,7 @@ struct Cinematic::Impl {
         checked(SDL_SetRenderDrawColor(renderer,0,0,0,255));checked(SDL_RenderClear(renderer));checked(SDL_RenderTexture(renderer,texture.get(),&source,&destination));
     }
 };
-Cinematic::Cinematic(const AssetDirectory& a,SDL_Renderer* r,const std::string& n,bool capture,unsigned frame,bool mono):impl_(std::make_unique<Impl>(a,r,n,capture,frame,mono)){}
+Cinematic::Cinematic(const AssetDirectory& a,SDL_Renderer* r,const std::string& n,bool capture,unsigned frame,bool mono,VoiceLanguage language):impl_(std::make_unique<Impl>(a,r,n,capture,frame,mono,language)){}
 Cinematic::~Cinematic()=default;
 bool Cinematic::advance(){
     const auto previous=impl_->playback.current_section();const bool active=impl_->playback.advance();

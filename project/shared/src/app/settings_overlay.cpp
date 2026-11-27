@@ -36,7 +36,7 @@ struct SettingsOverlay::Impl {
     Impl(const AssetDirectory& data,SDL_Renderer* r):renderer(r),assets(data.read(installed::program("entry_1017.cb"))),settings_path(user_config_path().parent_path()/"menu-settings.txt"),applied(app_config()),preview(data){
         for(const auto* name:{"op_title.cf","op_keya.cf","op_keyb.cf","op_keyc.cf","op_sound.cf","op_screen.cf","op_bright.cf","op_yesno.cf"})assets.movies.emplace(name,FlashMovie(data.read(std::string("ui/options/")+name),name));
         settings=persisted=read_menu_settings(settings_path);input_bindings()=settings.bindings;input.fixed_navigation(true);
-        auto* window=SDL_GetRenderWindow(renderer);menu=std::make_unique<OptionsController>(assets,settings,app_config(),window?SDL_GetDisplayForWindow(window):SDL_GetPrimaryDisplay(),OptionsController::Layout::side_panel);
+        auto* window=SDL_GetRenderWindow(renderer);menu=std::make_unique<OptionsController>(assets,settings,app_config(),window?SDL_GetDisplayForWindow(window):SDL_GetPrimaryDisplay(),OptionsController::Layout::side_panel,japanese_voice_paths(data).size(),JapaneseCommandCatalog::installed(data),&data);
         for(const auto& [id,image]:menu->root().movie().textures){Texture texture(SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,int(image.width),int(image.height)),SDL_DestroyTexture);checked(bool(texture));checked(SDL_UpdateTexture(texture.get(),nullptr,image.rgba.data(),int(image.width*4)));checked(SDL_SetTextureBlendMode(texture.get(),SDL_BLENDMODE_BLEND));checked(SDL_SetTextureScaleMode(texture.get(),SDL_SCALEMODE_LINEAR));textures.emplace(id,std::move(texture));}
     }
 };
@@ -87,15 +87,23 @@ void SettingsOverlay::update(){
     d.menu->graphics_applied();
     if(d.menu->graphics()!=app_config()){app_config()=d.menu->graphics();write_app_config(user_config_path(),app_config());}
     if(d.settings!=d.persisted){mono_output=d.settings.sound==1;write_menu_settings(d.settings_path,d.settings);d.persisted=d.settings;}
-    if(d.focused&&d.menu->page()==OptionsController::Page::sound){if(auto bus=d.menu->take_audio_preview())d.preview.play(*bus);d.preview.update();if(auto error=d.preview.take_error();!error.empty())d.menu->audio_preview_failed(error);}
+    if(d.focused&&d.menu->page()==OptionsController::Page::sound){if(auto bus=d.menu->take_audio_preview())d.preview.play(*bus,d.menu->graphics().voice_language);d.preview.update();if(auto error=d.preview.take_error();!error.empty())d.menu->audio_preview_failed(error);}
     else {d.menu->take_audio_preview();d.preview.stop();}
     d.microphone.update(d.focused&&d.menu->page()==OptionsController::Page::microphone);
     d.menu->microphone_meter(d.microphone.level(),d.microphone.clipping(),d.microphone.listening(),d.microphone.error());
 }
 void SettingsOverlay::render(){
     auto& d=*impl_;OutputCoordinates coordinates(d.renderer);const auto rect=rectangle(d.renderer);const auto scale=rect.w/360;
+    // Setting an explicit output clip refreshes the D3D12 scissor after
+    // switching from the letterboxed scene to full-window coordinates.
+    SDL_Rect previous_clip{},output_clip{0,0,0,0};
+    const bool had_clip=SDL_RenderClipEnabled(d.renderer);
+    checked(SDL_GetRenderClipRect(d.renderer,&previous_clip));
+    checked(SDL_GetCurrentRenderOutputSize(d.renderer,&output_clip.w,&output_clip.h));
+    checked(SDL_SetRenderClipRect(d.renderer,&output_clip));
     checked(SDL_SetRenderDrawBlendMode(d.renderer,SDL_BLENDMODE_BLEND));
     GeometryBatch geometry(d.renderer);for(const auto& batch:d.menu->root().compose())geometry.append(batch.textured?d.textures.at(batch.texture).get():nullptr,batch,[&](const FlashVertex& v){return SDL_FPoint{rect.x+v.x*scale,rect.y+v.y*scale};});geometry.flush();
+    checked(SDL_SetRenderClipRect(d.renderer,had_clip?&previous_clip:nullptr));
 }
 bool SettingsOverlay::closed()const{return impl_->menu->page()==OptionsController::Page::closed;}
 const OptionsController& SettingsOverlay::controller()const{return *impl_->menu;}

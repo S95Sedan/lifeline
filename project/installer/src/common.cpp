@@ -206,7 +206,8 @@ fs::path default_destination() {
 fs::path find_iso() {
     for (const auto &root :
          {executable_path().parent_path(), executable_path().parent_path().parent_path(), fs::current_path()})
-        for (const auto &name : {fs::path(L"sources/iso/Lifeline.iso"), fs::path(L"Lifeline.iso")})
+        for (const auto &name : {fs::path(L"sources/iso/Lifeline - SLUS-20848.iso"), fs::path(L"sources/iso/Lifeline.iso"),
+                                 fs::path(L"Lifeline - SLUS-20848.iso"), fs::path(L"Lifeline.iso")})
             if (fs::is_regular_file(root / name))
                 return fs::absolute(root / name);
     return {};

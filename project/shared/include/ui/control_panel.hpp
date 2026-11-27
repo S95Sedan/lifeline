@@ -2,6 +2,8 @@
 #include "assets/resources.hpp"
 #include "assets/flash.hpp"
 #include "script/command_modes.hpp"
+#include "ui/font.hpp"
+#include "ui/text_language.hpp"
 #include <deque>
 
 namespace lifeline {
@@ -18,6 +20,8 @@ private:
     std::function<void(unsigned,unsigned)> callback_;
     std::function<void(unsigned)> sound_;
     std::unique_ptr<Panel> panel_;
+    TextLanguage text_language_=TextLanguage::english;
+    std::optional<Font> menu_font_;
     std::deque<std::array<int,3>> queue_;
     int type_=0,state_=0,selection_=0,x_=0,y_=0,worker_=0,address_=0;
     bool active_=false,standalone_=false;
@@ -36,6 +40,10 @@ public:
     void release_flash(){panel_.reset();++generation_;}
     int message(int,int=0,int=0);
     void microphone_sample(std::int16_t value){microphone_sample_=value;}
+    void text_language(TextLanguage language){
+        text_language_=language;
+        if(panel_)panel_->movie.japanese_menu=language==TextLanguage::japanese;
+    }
     bool advance();
     script::Bindings bindings();
     std::vector<FlashDraw> compose()const;

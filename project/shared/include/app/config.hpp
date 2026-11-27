@@ -7,8 +7,11 @@
 #include <SDL3/SDL_video.h>
 #include "rendering/quality.hpp"
 #include "media/audio_settings.hpp"
+#include "media/voice_language.hpp"
+#include "speech/japanese_commands.hpp"
 #include "platform/audio_devices.hpp"
 #include "platform/host.hpp"
+#include "ui/text_language.hpp"
 
 namespace lifeline {
 enum class WindowMode { windowed, borderless, fullscreen };
@@ -23,6 +26,9 @@ struct AppConfig {
     unsigned render_scale=100,texture_filter=0; // 0: authored, 1: nearest, 2: linear.
     GraphicsQuality quality;
     AudioVolumes audio;
+    TextLanguage text_language=TextLanguage::english;
+    VoiceLanguage voice_language=VoiceLanguage::english;
+    CommandLanguage command_language=CommandLanguage::english;
     AudioDeviceSettings devices;
     bool operator==(const AppConfig&) const=default;
 };

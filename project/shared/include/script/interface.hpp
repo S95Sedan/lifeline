@@ -4,6 +4,7 @@
 #include "assets/resources.hpp"
 #include "assets/flash.hpp"
 #include "rendering/model.hpp"
+#include "ui/font.hpp"
 #include <array>
 
 namespace lifeline::script {
@@ -30,6 +31,8 @@ private:
     std::array<std::unique_ptr<Instance>,12> slots_;
     bool enabled_=false;
     bool title_extended_=false,title_quit_selected_=false;
+    bool japanese_title_=false;
+    std::optional<Font> menu_font_;
     std::optional<unsigned> title_selection_;
     bool scene_suspended_=false;
     Fade fade_;
@@ -51,6 +54,7 @@ public:
     const Instance* instance(unsigned slot)const{return slots_.at(slot).get();}
     bool enabled()const{return enabled_;}
     void title_exit(bool enabled,bool selected){title_extended_=enabled;title_quit_selected_=selected;}
+    void japanese_title(bool value);
     void title_selection(unsigned selection){
         if(title_selection_==selection)return;
         for(auto& slot:slots_)if(slot){

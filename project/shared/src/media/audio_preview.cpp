@@ -1,7 +1,7 @@
 #include "media/audio_preview.hpp"
 #include "media/audio_output.hpp"
 #include "media/movie_decoder.hpp"
-#include "assets/installed_paths.hpp"
+#include "media/movie_source.hpp"
 #include <SDL3/SDL.h>
 #include <array>
 #include <condition_variable>
@@ -15,10 +15,18 @@ namespace {
 constexpr unsigned rate=48000;
 using Clip=std::vector<float>;
 void checked(bool ok){if(!ok)throw std::runtime_error(std::string("Audio preview: ")+SDL_GetError());}
-Clip load(const AssetDirectory& assets,AudioBus bus,std::stop_token stop){
+struct Preview {
+    AudioBus bus;
+    VoiceLanguage language;
+    bool operator==(const Preview&)const=default;
+    unsigned index()const{return unsigned(bus)+(language==VoiceLanguage::japanese?3u:0u);}
+};
+Clip load(const AssetDirectory& assets,Preview request,std::stop_token stop){
+    const auto bus=request.bus;
     Clip clip;
     if(bus==AudioBus::fmv){
-        MovieDecoder decoder(assets.resolve(installed::movie("ts00",".mp4")),MovieDecodeMode::audio_only);
+        const auto source=movie_source_name(assets,"ts00",request.language);
+        MovieDecoder decoder(assets.resolve(installed::movie(source,".mp4")),MovieDecodeMode::audio_only);
         constexpr unsigned count=rate*2*18;
         std::optional<std::size_t> start;
         while((start?clip.size()<*start+count:clip.size()<rate*2*10)&&!stop.stop_requested()){
@@ -34,7 +42,14 @@ Clip load(const AssetDirectory& assets,AudioBus bus,std::stop_token stop){
         const auto first=*start&~std::size_t(1);clip.erase(clip.begin(),clip.begin()+first);if(clip.size()>count)clip.resize(count);
     }else{
         const bool music=bus==AudioBus::music;
-        const auto path=assets.resolve(music?"media/audio/streams/BGM12A.wav":"media/audio/voices/bank-013ai/4354.wav");
+        std::string recording=music?"media/audio/streams/BGM12A.wav":"media/audio/voices/bank-013ai/4354.wav";
+        if(request.language==VoiceLanguage::japanese){
+            const auto voices=japanese_voice_paths(assets);
+            if(const auto found=voices.find("media/audio/voices/bank-601/8176.wav");found!=voices.end()&&assets.file_exists(found->second))
+                recording=found->second;
+            else throw std::runtime_error("Japanese voice sample is missing");
+        }
+        const auto path=assets.resolve(recording);
         SDL_AudioSpec spec{};Uint8* raw=nullptr;Uint32 size=0;
         checked(SDL_LoadWAV(path.string().c_str(),&spec,&raw,&size));
         std::unique_ptr<Uint8,decltype(&SDL_free)> pcm(raw,SDL_free);
@@ -59,9 +74,9 @@ Clip load(const AssetDirectory& assets,AudioBus bus,std::stop_token stop){
 struct AudioPreview::Impl {
     AssetDirectory assets;
     std::mutex mutex;std::condition_variable_any changed;
-    std::array<std::shared_ptr<const Clip>,3> clips;
-    std::array<std::string,3> failures;
-    std::optional<AudioBus> job,in_flight,desired,current;
+    std::array<std::shared_ptr<const Clip>,5> clips;
+    std::array<std::string,5> failures;
+    std::optional<Preview> job,in_flight,desired,current;
     bool waiting=false,queued_mono=false;
     std::string error;
     AudioStream stream;
@@ -72,13 +87,13 @@ struct AudioPreview::Impl {
         if(worker.joinable())return;
         worker=std::jthread([this](std::stop_token stop){
             while(!stop.stop_requested()){
-                AudioBus bus;
-                {std::unique_lock lock(mutex);changed.wait(lock,stop,[&]{return job.has_value();});if(stop.stop_requested())return;bus=*job;job.reset();in_flight=bus;}
+                Preview request;
+                {std::unique_lock lock(mutex);changed.wait(lock,stop,[&]{return job.has_value();});if(stop.stop_requested())return;request=*job;job.reset();in_flight=request;}
                 try{
-                    auto clip=std::make_shared<const Clip>(load(assets,bus,stop));
+                    auto clip=std::make_shared<const Clip>(load(assets,request,stop));
                     if(stop.stop_requested())return;
-                    std::scoped_lock lock(mutex);clips[unsigned(bus)]=std::move(clip);in_flight.reset();
-                }catch(const std::exception& e){std::scoped_lock lock(mutex);failures[unsigned(bus)]=e.what();in_flight.reset();}
+                    std::scoped_lock lock(mutex);clips[request.index()]=std::move(clip);in_flight.reset();
+                }catch(const std::exception& e){std::scoped_lock lock(mutex);failures[request.index()]=e.what();in_flight.reset();}
             }
         });
     }
@@ -90,12 +105,13 @@ struct AudioPreview::Impl {
         {std::scoped_lock lock(mutex);job.reset();}
         if(stream&&(!SDL_PauseAudioStreamDevice(stream.get())||!SDL_ClearAudioStream(stream.get())))stream.reset();
     }
-    void play(AudioBus bus){
-        if(unsigned(bus)>2)throw std::runtime_error("Invalid audio preview category");
-        if(current==bus&&playing())return;
-        if(desired==bus&&waiting)return;
-        stop();error.clear();desired=bus;waiting=true;
-        {std::scoped_lock lock(mutex);if(!clips[unsigned(bus)]&&in_flight!=bus){failures[unsigned(bus)].clear();job=bus;}}
+    void play(Preview request){
+        if(unsigned(request.bus)>2)throw std::runtime_error("Invalid audio preview category");
+        if(request.bus==AudioBus::music)request.language=VoiceLanguage::english;
+        if(current==request&&playing())return;
+        if(desired==request&&waiting)return;
+        stop();error.clear();desired=request;waiting=true;
+        {std::scoped_lock lock(mutex);if(!clips[request.index()]&&in_flight!=request){failures[request.index()].clear();job=request;}}
         start_worker();changed.notify_all();
     }
     void update(){
@@ -103,11 +119,11 @@ struct AudioPreview::Impl {
         if(current&&!waiting&&queued_mono!=mono&&playing()){const auto bus=*current;stop();play(bus);}
         if(!desired||!waiting)return;
         std::shared_ptr<const Clip> clip;
-        {std::scoped_lock lock(mutex);clip=clips[unsigned(*desired)];error=failures[unsigned(*desired)];}
+        {std::scoped_lock lock(mutex);clip=clips[desired->index()];error=failures[desired->index()];}
         if(!error.empty()){waiting=false;desired.reset();return;}
         if(!clip)return;
         if(!(SDL_WasInit(SDL_INIT_AUDIO)&SDL_INIT_AUDIO))checked(SDL_InitSubSystem(SDL_INIT_AUDIO));const SDL_AudioSpec spec{SDL_AUDIO_F32,2,int(rate)};
-        if(stream)stream=register_audio_stream(std::move(stream),*desired);else stream=open_audio_stream(*desired,spec);
+        if(stream)stream=register_audio_stream(std::move(stream),desired->bus);else stream=open_audio_stream(desired->bus,spec);
         if(mono){auto samples=*clip;apply_audio_output(samples);checked(SDL_PutAudioStreamData(stream.get(),samples.data(),int(samples.size()*sizeof(float))));}
         else checked(SDL_PutAudioStreamData(stream.get(),clip->data(),int(clip->size()*sizeof(float))));
         checked(SDL_FlushAudioStream(stream.get()));checked(SDL_ResumeAudioStreamDevice(stream.get()));current=desired;queued_mono=mono;waiting=false;
@@ -116,7 +132,7 @@ struct AudioPreview::Impl {
 };
 AudioPreview::AudioPreview(const AssetDirectory& assets):impl_(std::make_unique<Impl>(assets)){}
 AudioPreview::~AudioPreview()=default;
-void AudioPreview::play(AudioBus bus){try{impl_->play(bus);}catch(const std::exception& e){impl_->failed(e);}}
+void AudioPreview::play(AudioBus bus,VoiceLanguage language){try{impl_->play({bus,language});}catch(const std::exception& e){impl_->failed(e);}}
 void AudioPreview::update(){try{impl_->update();}catch(const std::exception& e){impl_->failed(e);}}
 void AudioPreview::stop(){impl_->stop();}
 bool AudioPreview::playing()const noexcept{try{return impl_->playing();}catch(...){return false;}}

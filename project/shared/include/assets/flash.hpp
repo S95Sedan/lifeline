@@ -26,6 +26,7 @@ struct FlashFont {
     float u_step=0,v_step=0;
     std::vector<unsigned> characters;
     std::vector<float> advances;
+    bool wide_ascii=false;
 };
 struct FlashGlyph { unsigned font,index;float x,y,width,height;math::Vector4 color;bool dynamic=false; };
 enum class FlashTextAlignment { left, center };
@@ -34,6 +35,7 @@ struct FlashTextValue {
     std::int16_t flags=1,line_spacing=0;
     std::int32_t horizontal_spacing=0;
     float horizontal_offset=0;
+    std::optional<unsigned> font={};
 };
 struct FlashText {
     std::string variable;
@@ -87,6 +89,11 @@ public:
     std::map<unsigned,unsigned> title_menu_masks;
     std::optional<unsigned> title_exit_mask;
     std::optional<unsigned> title_exit_label;
+    std::map<unsigned,unsigned> japanese_title_art;
+    bool japanese_title=false;
+    std::optional<unsigned> japanese_menu_font;
+    std::map<unsigned,unsigned> japanese_menu_art;
+    bool japanese_menu=false;
     FlashMovie(std::span<const unsigned char>,std::string name);
 };
 class FlashPlayer {
@@ -126,9 +133,11 @@ public:
     void set_button_state(unsigned depth,unsigned state);
     void pointer(float x,float y,bool down,const math::Matrix4& parent=math::identity());
     void click(float x,float y);
-    void set_text(std::string name,std::string value,float width=32,float height=32,math::Vector4 color={1,1,1,1},FlashTextAlignment alignment=FlashTextAlignment::left) {
+    void set_text(std::string name,std::string value,float width=32,float height=32,math::Vector4 color={1,1,1,1},FlashTextAlignment alignment=FlashTextAlignment::left,std::optional<unsigned> font={}) {
         if(width<=0 || height<=0 || width>256 || height>256) throw std::runtime_error("Invalid CF text size");
-        text_values_->insert_or_assign(std::move(name),FlashTextValue{std::move(value),width,height,color,alignment});
+        FlashTextValue style{std::move(value),width,height,color,alignment};
+        style.font=font;
+        text_values_->insert_or_assign(std::move(name),std::move(style));
     }
     void text_content(const std::string& name,std::string value){(*text_values_)[name].value=std::move(value);}
     void text_color(const std::string& name,math::Vector4 color){(*text_values_)[name].color=color;}

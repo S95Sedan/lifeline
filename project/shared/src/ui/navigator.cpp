@@ -1,9 +1,38 @@
 #include "ui/navigator.hpp"
 #include "script/memory.hpp"
+#include "ui/font.hpp"
+#include "ui/menu_text.hpp"
 #include <algorithm>
 #include <execution>
 #include <numeric>
 namespace lifeline {
+void Navigator::text_language(TextLanguage language){
+    if(text_language_==language)return;
+    text_language_=language;
+    if(language==TextLanguage::japanese)prepare_japanese_labels();
+}
+void Navigator::prepare_japanese_labels(){
+    const auto& assets=resources_.asset_directory();
+    if(japanese_labels_[0]||!images_[2]||!images_[4]||!Font::installed(assets))return;
+    if(images_[2]->width!=256||images_[2]->height!=367||images_[4]->width!=512||images_[4]->height!=29)return;
+    const Font font(assets);
+    const auto draw=[&](AssetImage& sheet,const char* caption,unsigned left,unsigned top,unsigned width,unsigned height){
+        const auto label=font.label(japanese_menu_text(caption),width,height,{30,246,223});
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x){
+            auto* destination=sheet.rgba.data()+(std::size_t(top+y)*sheet.width+left+x)*4;
+            const auto* pixel=label.rgba.data()+(std::size_t(y)*width+x)*4;
+            std::copy_n(pixel,3,destination);
+            destination[3]=pixel[3]/2;
+        }
+    };
+    auto sections=std::make_shared<AssetImage>(*images_[2]);
+    auto scene=std::make_shared<AssetImage>(*images_[4]);
+    draw(*sections,"SECTION",28,155,82,16);
+    constexpr const char* rows[]{"GUEST 1","GUEST 2","STAFF","SENIOR STAFF","OTHER","LABORATORY"};
+    for(unsigned row=0;row<std::size(rows);++row)draw(*sections,rows[row],18,188+row*17,103,17);
+    draw(*scene,"SCENE",9,3,82,22);
+    japanese_labels_={std::move(sections),std::move(scene)};
+}
 std::shared_ptr<const AssetImage> Navigator::image(const std::string& name){
     // The original member lookup walks loaded archive slots in load order.
     // Room archives intentionally repeat the shared map ring, so requiring a
@@ -25,6 +54,7 @@ void Navigator::load(const script::Invocation& c){
     for(unsigned i=0;i<6;++i){const auto name=script::read_script_string(c,std::trunc(c.arguments[i])*4.f);next[slots[i]]=name.empty()?nullptr:image(name);}
     for(unsigned i=0;i<3;++i)next[i+2]=image("map_0"+std::to_string(i+1)+".raw");
     images_=std::move(next);
+    if(text_language_==TextLanguage::japanese)prepare_japanese_labels();
     continuation_.fill({});
     // The guest-ring hall has two authored map sheets. The escape worker
     // continues beyond sheet one's bounds without executing the other
@@ -86,7 +116,10 @@ void Navigator::render(AssetImage& target,math::Vector4 actor)const{
     std::vector<int> rows(target.height);std::iota(rows.begin(),rows.end(),0);
     static const auto brightness=[](){std::array<float,256> values{};for(unsigned i=0;i<values.size();++i)values[i]=float(i*76/128);return values;}();
     const auto sprite=[&](unsigned index,float cx,float cy,float w,float h,float alpha){
-        const auto& source=images_[index];if(!source)return;
+        const auto& original=images_[index];
+        const auto& source=text_language_==TextLanguage::japanese&&japanese_labels_[0]&&(index==2||index==4)?
+            japanese_labels_[(index-2)/2]:original;
+        if(!source)return;
         // A display rectangle may crop the texture or extend beyond its last
         // stored scanline (the authored 80S2rouka map is one row shorter).
         // Only stored texels contribute to the overlay.

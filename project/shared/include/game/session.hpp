@@ -28,6 +28,7 @@
 #include "ui/inventory_panel.hpp"
 #include "ui/navigator.hpp"
 #include "ui/pause.hpp"
+#include "ui/text_language.hpp"
 #include "script/analysis_assets.hpp"
 #include <deque>
 
@@ -111,6 +112,17 @@ public:
     bool fullscreen_movie_visible()const{return movies_.fullscreen_visible();}
     bool fullscreen_movie_skippable()const{return movies_.fullscreen_skippable();}
     unsigned fullscreen_movie_frame()const{return movies_.fullscreen_frame();}
+    void voice_language(VoiceLanguage language){
+        voice_.language(language);
+        movies_.voice_language(language);
+    }
+    void text_language(TextLanguage language){
+        interface_.japanese_title(language==TextLanguage::japanese);
+        inventory_panel_.text_language(language);
+        keyword_panel_.text_language(language);
+        control_panel_.text_language(language);
+        navigator_.text_language(language);
+    }
     bool skip_fullscreen_movie(std::uint64_t generation){return movies_.request_skip_fullscreen(generation);}
     const Pause& pause()const{return pause_;}
     void finish_settings(){pause_.finish_settings();input_.buttons(0);advance();}
@@ -250,6 +262,7 @@ public:
     const auto& debug_screen_effects()const{return effects_;}
     std::string debug_map()const{return navigator_.debug_description();}
     void debug_enable_voice_audio(){voice_.debug_enable_audio();}
+    const script::VoiceBank& debug_voice_bank()const{return voice_;}
     unsigned debug_dispatch_scene_event(unsigned event){return process_->dispatch(event);}
     unsigned debug_spawn_scene_address(std::uint32_t byte_address){return process_->spawn(byte_address/4);}
     float debug_scene_data(std::uint32_t word)const{return process_->inspect_data(scene_group_,word);}

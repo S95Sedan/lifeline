@@ -24,6 +24,7 @@ class Resources {
     static std::string key(std::string);
 public:
     explicit Resources(const AssetDirectory&);
+    const AssetDirectory& asset_directory()const{return assets_;}
     Bytes read_raw(const std::string& archive,const std::string& member) const;
     const ResourceFile& installed_raw(const std::string& archive,const std::string& member) const;
     unsigned load(const std::string& archive);

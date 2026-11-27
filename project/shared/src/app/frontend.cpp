@@ -150,6 +150,8 @@ void show_movies(const std::vector<FlashMovie>& movies,const std::string& captur
     std::unique_ptr<AudioPreview> audio_preview;
     bool audio_focused=true;
     if(data&&capture.empty())audio_preview=std::make_unique<AudioPreview>(*data);
+    const auto japanese_voices=data?japanese_voice_paths(*data).size():0;
+    const bool japanese_commands=data&&JapaneseCommandCatalog::installed(*data);
     unsigned attract_fade=0;
     MenuSettings settings;
     std::filesystem::path settings_path;
@@ -182,7 +184,7 @@ void show_movies(const std::vector<FlashMovie>& movies,const std::string& captur
             upload(*cursor_movie,cursor_textures);
         }
         if(movie.name=="op_title.cf" && option_assets) {
-            options=std::make_unique<OptionsController>(*option_assets,settings,app_config(),SDL_GetDisplayForWindow(window.get()));
+            options=std::make_unique<OptionsController>(*option_assets,settings,app_config(),SDL_GetDisplayForWindow(window.get()),OptionsController::Layout::full_screen,japanese_voices,japanese_commands,data);
             for(unsigned i=0;i<frame;++i) options->advance();
         }
         if(movie.name=="bg00.cf" && bonus_assets) {
@@ -273,7 +275,7 @@ void show_movies(const std::vector<FlashMovie>& movies,const std::string& captur
             if(action==MenuAction::restart) {selected=0;frame=0;select();accumulator=0;input.reset();}
         }
         if(session&&session->quit_requested()){std::cout<<"Quit Game confirmed; closing Lifeline\n";running=false;break;}
-        if(session && running) {const bool was_settings=session->settings_open();session->render();if(was_settings!=session->settings_open())input.reset();applied_display=app_config();if(session->options_requested()&&option_assets){if(!settings_path.empty()){settings=read_menu_settings(settings_path);persisted_settings=settings;}options_session=std::move(session);options=std::make_unique<OptionsController>(*option_assets,settings,app_config(),SDL_GetDisplayForWindow(window.get()));check(SDL_SetRenderLogicalPresentation(renderer.get(),640,448,SDL_LOGICAL_PRESENTATION_LETTERBOX));input.reset();accumulator=0;previous=SDL_GetTicksNS();std::cout<<"Opened PC Options from title script\n";}else if(session->return_to_title()){session.reset();return_to_title();input.reset();}else{check(SDL_RenderPresent(renderer.get()));SDL_Delay(1);continue;}}
+        if(session && running) {const bool was_settings=session->settings_open();session->render();if(was_settings!=session->settings_open())input.reset();applied_display=app_config();if(session->options_requested()&&option_assets){if(!settings_path.empty()){settings=read_menu_settings(settings_path);persisted_settings=settings;}options_session=std::move(session);options=std::make_unique<OptionsController>(*option_assets,settings,app_config(),SDL_GetDisplayForWindow(window.get()),OptionsController::Layout::full_screen,japanese_voices,japanese_commands,data);check(SDL_SetRenderLogicalPresentation(renderer.get(),640,448,SDL_LOGICAL_PRESENTATION_LETTERBOX));input.reset();accumulator=0;previous=SDL_GetTicksNS();std::cout<<"Opened PC Options from title script\n";}else if(session->return_to_title()){session.reset();return_to_title();input.reset();}else{check(SDL_RenderPresent(renderer.get()));SDL_Delay(1);continue;}}
         if(cinematic && running) {
             movie_skip->movie(cinematic->playback_generation(),audio_focused,SDL_GetTicks());
             const auto generation=cinematic->playback_generation();const bool requested=movie_skip->take_skip(SDL_GetTicks());
@@ -308,7 +310,7 @@ void show_movies(const std::vector<FlashMovie>& movies,const std::string& captur
             std::cout<<"Options saved: controls="<<settings.controls<<", sound="<<settings.sound<<", screen="<<settings.screen_x<<','<<settings.screen_y<<'\n';
         }
         if(audio_preview){
-            if(audio_focused&&options&&options->page()==OptionsController::Page::sound){if(auto bus=options->take_audio_preview())audio_preview->play(*bus);audio_preview->update();if(auto error=audio_preview->take_error();!error.empty())options->audio_preview_failed(error);}
+            if(audio_focused&&options&&options->page()==OptionsController::Page::sound){if(auto bus=options->take_audio_preview())audio_preview->play(*bus,options->graphics().voice_language);audio_preview->update();if(auto error=audio_preview->take_error();!error.empty())options->audio_preview_failed(error);}
             else {if(options)options->take_audio_preview();audio_preview->stop();}
         }
         microphone_monitor.update(running&&audio_focused&&options&&options->page()==OptionsController::Page::microphone);
@@ -323,7 +325,7 @@ void show_movies(const std::vector<FlashMovie>& movies,const std::string& captur
                 const auto before=title?title->request():TitleController::Request::none;
                 if(attract_fade && --attract_fade==0) {
                     if(!data) throw std::runtime_error("Attract playback requires prepared external movie folders. Run build.bat and run.bat.");
-                    cinematic=std::make_unique<Cinematic>(*data,renderer.get(),"ts00",false,0,settings.sound==1);
+                    cinematic=std::make_unique<Cinematic>(*data,renderer.get(),"ts00",false,0,settings.sound==1,app_config().voice_language);
                     check(SDL_SetWindowTitle(window.get(),window_title.text()));
                     std::cout<<"Playing original attract movie: ts00.is\n";accumulator=0;break;
                 }
@@ -337,7 +339,7 @@ void show_movies(const std::vector<FlashMovie>& movies,const std::string& captur
                         check(SDL_SetWindowTitle(window.get(),window_title.text()));
                         accumulator=0;input.reset();break;
                     } else if(title->request()==TitleController::Request::options && option_assets) {
-                        options=std::make_unique<OptionsController>(*option_assets,settings,app_config(),SDL_GetDisplayForWindow(window.get()));
+                        options=std::make_unique<OptionsController>(*option_assets,settings,app_config(),SDL_GetDisplayForWindow(window.get()),OptionsController::Layout::full_screen,japanese_voices,japanese_commands,data);
                         std::cout<<"Opened native Options menu\n";
                         check(SDL_SetWindowTitle(window.get(),window_title.text()));
                     } else if(title->request()==TitleController::Request::load_game && data) {
@@ -474,7 +476,7 @@ void show_cinematic(const AssetDirectory& assets,const std::string& name,const s
     std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(create_game_window("Lifeline - original cinematic",!capture.empty()),SDL_DestroyWindow);check_cinematic_window(bool(window));
     std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer(SDL_CreateRenderer(window.get(),nullptr),SDL_DestroyRenderer);check_cinematic_window(bool(renderer));
     SDL_SetRenderVSync(renderer.get(),capture.empty()?1:0);
-    Cinematic movie(assets,renderer.get(),name,!capture.empty(),frame);MenuInput input;bool running=true,focused=true;MovieSkipHold skip;std::unique_ptr<MovieSkipDisplay> skip_display;
+    Cinematic movie(assets,renderer.get(),name,!capture.empty(),frame,false,app_config().voice_language);MenuInput input;bool running=true,focused=true;MovieSkipHold skip;std::unique_ptr<MovieSkipDisplay> skip_display;
     while(running) {
         skip.movie(movie.playback_generation(),focused&&capture.empty(),SDL_GetTicks());
         SDL_Event event;while(SDL_PollEvent(&event)) {audio_device_event(event);if(event.type==SDL_EVENT_QUIT||(event.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED&&event.window.windowID==SDL_GetWindowID(window.get()))) running=false;if(event.type==SDL_EVENT_WINDOW_FOCUS_LOST)focused=false;if(event.type==SDL_EVENT_WINDOW_FOCUS_GAINED)focused=true;input.event(event,SDL_GetTicks());observe_prompt_input(event,input.gamepad_id());skip.event(event,input.gamepad_id(),SDL_GetTicks());}

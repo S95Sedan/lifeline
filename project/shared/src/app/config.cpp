@@ -90,6 +90,18 @@ AppConfig parse_app_config(std::istream& input) {
             unsigned gain=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),gain);
             if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||gain>200)throw std::runtime_error("microphone_gain must be an integer between 0 and 200");
             result.devices.microphone_gain=gain;
+        } else if(key=="text_language"){
+            if(value=="english")result.text_language=TextLanguage::english;
+            else if(value=="japanese")result.text_language=TextLanguage::japanese;
+            else throw std::runtime_error("text_language must be english or japanese");
+        } else if(key=="voice_language"){
+            if(value=="english")result.voice_language=VoiceLanguage::english;
+            else if(value=="japanese")result.voice_language=VoiceLanguage::japanese;
+            else throw std::runtime_error("voice_language must be english or japanese");
+        } else if(key=="command_language"){
+            if(value=="english")result.command_language=CommandLanguage::english;
+            else if(value=="japanese")result.command_language=CommandLanguage::japanese;
+            else throw std::runtime_error("command_language must be english or japanese");
         } else if(key=="fmv_volume"||key=="dialogue_volume"||key=="music_volume"){
             unsigned volume=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),volume);
             if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||volume>100)throw std::runtime_error(key+" must be an integer between 0 and 100");
@@ -99,6 +111,8 @@ AppConfig parse_app_config(std::istream& input) {
         } else throw std::runtime_error("Unknown config setting: "+key);
     }
     if(input.bad())throw std::runtime_error("Could not read config.ini");
+    if(!keys.contains("text_language")&&result.voice_language==VoiceLanguage::japanese)
+        result.text_language=TextLanguage::japanese;
     if(platform::profile().fullscreen_only)result.mode=WindowMode::fullscreen;
     return result;
 }
@@ -109,12 +123,15 @@ void write_app_config(const std::filesystem::path& path,const AppConfig& config)
         <<"\n\n# Display\nwindow_mode="<<(platform::profile().fullscreen_only?"fullscreen":config.mode==WindowMode::windowed?"windowed":config.mode==WindowMode::borderless?"borderless":"fullscreen")
         <<"\naspect_ratio="<<aspect_ratio_name(config.aspect_ratio)
         <<"\nwidth="<<config.width<<"\nheight="<<config.height<<"\nvsync="<<(config.vsync?"true":"false")
+        <<"\ntext_language="<<(config.text_language==TextLanguage::japanese?"japanese":"english")
         <<"\n\n# Graphics\nrender_scale="<<config.render_scale<<"\ntexture_filter="<<(config.texture_filter==0?"authored":config.texture_filter==1?"nearest":"linear")
         <<"\ntexture_quality="<<(config.quality.texture_quality==0?"low":config.quality.texture_quality==1?"medium":config.quality.texture_quality==2?"high":"invalid")
         <<"\nshadow_quality="<<(config.quality.shadow_quality==0?"off":config.quality.shadow_quality==1?"low":config.quality.shadow_quality==2?"medium":config.quality.shadow_quality==3?"high":config.quality.shadow_quality==4?"ultra":"invalid")
         <<"\nanti_aliasing="<<(config.quality.anti_aliasing==0?"off":config.quality.anti_aliasing==1?"fxaa":"invalid")<<"\nreflections="<<(config.quality.reflections==0?"false":config.quality.reflections==1?"true":config.quality.reflections==2?"low":"invalid")
         <<"\nvisual_style="<<(config.quality.visual_style==0?"original":config.quality.visual_style==1?"faithful":config.quality.visual_style==2?"balanced":config.quality.visual_style==3?"modern":config.quality.visual_style==4?"enhanced":"invalid")
         <<"\n\n# Audio\nfmv_volume="<<config.audio.fmv<<"\ndialogue_volume="<<config.audio.dialogue<<"\nmusic_volume="<<config.audio.music
+        <<"\nvoice_language="<<(config.voice_language==VoiceLanguage::japanese?"japanese":"english")
+        <<"\ncommand_language="<<(config.command_language==CommandLanguage::japanese?"japanese":"english")
         <<"\nplayback_device="<<(config.devices.playback.empty()?"default":config.devices.playback)
         <<"\nmicrophone_device="<<(config.devices.microphone.empty()?"default":config.devices.microphone)
         <<"\nmicrophone_gain="<<config.devices.microphone_gain<<'\n';

@@ -1,4 +1,5 @@
 #include "converters.hpp"
+#include "japanese_dialogue.hpp"
 #include "movies.hpp"
 #include <bcrypt.h>
 #include <memory>
@@ -368,9 +369,12 @@ unsigned aperture(const fs::path &movie, unsigned width, unsigned height) {
     return margin;
 }
 void convert(const fs::path &iso, const fs::path &output, const std::string &name, const std::string &archive,
-             const std::string &member) {
-    Disc disc(iso);
+             const std::string &member, DiscRegion region) {
+    Disc disc(iso, region);
     auto source = disc.file(archive);
+    if (region == DiscRegion::japan)
+        require(name == "ts00" && archive == japanese_title_movie_archive && member.empty() &&
+                    sha256(source) == japanese_title_movie_hash, "Unsupported Japanese title movie revision");
     if (!member.empty()) {
         auto members = archive_members(source);
         require(members.contains(member), "Movie member is missing");
@@ -583,7 +587,47 @@ void convert(const fs::path &iso, const fs::path &output, const std::string &nam
 }
 } // namespace
 void lifeline::setup::convert_movie(const fs::path &iso, const fs::path &output, const std::string &name,
-                                  const std::string &archive, const std::string &member) {
+                                  const std::string &archive, const std::string &member, DiscRegion region) {
     av_log_set_level(AV_LOG_ERROR);
-    convert(iso, output, name, archive, member);
+    convert(iso, output, name, archive, member, region);
+}
+
+void lifeline::setup::install_japanese_movie_audio(Disc &disc, const InstalledFiles &base,
+                                                 const SaveCommandAsset &save, const Report &report) {
+    struct Movie { const char *name, *hash; unsigned frames; };
+    // These revisions have matching picture timing. The Japanese audio ends
+    // earlier in the audio-only tail, which playback pads to the base duration.
+    constexpr Movie movies[] = {
+        {"hm_01", "9f4e86566ca425d787aaa1d50d7bc05a4ee13de1cb277fe671f2cc2c559fcc93", 1631},
+        {"hm_15", "43c2a99ddb3d06caa33bfc2aa916e4b7a6066141b78e49163222d5a20cb950c6", 510},
+        {"hm_16", "bee444320abb1285fa75ba49c83dfdb9813391c987acecd3ffee98e55f0627da", 275},
+        {"s12a", "ed629a260a5f9f588653cf4a7b4681c6d10d4bef9caf5507c4661a034a1b9251", 5710},
+        {"s20", "19083bb195a79104b5362da68c96134a024340134733a8a9dbb459b1156e0675", 4775},
+        {"s25", "677eeba35010aadc4f2352ba23cf7c2d1fa1a8fddca08bb7b7ac22ff2afa48a0", 3150},
+        {"s26", "a60725a162f37e6f0c03e20986083787e3c640583e7e56f9ba244d0617647883", 3971},
+        {"s9e", "d6549e7d197cf22ac77fe79fed818827c4c42979383ec6f34f8e98c84c4a3926", 349},
+        {"s9s", "75fe692735c7ce783753d44db71d28200e4c3115161bb318116c9a52ca7d30af", 700},
+        {"s9to", "f973ceeda7e701b59caef87f15529b229d5a2b84830ceec57d3ac433a3bee4df", 190},
+    };
+    for (const auto &movie : movies) {
+        report.checkpoint();
+        const auto name = std::string(movie.name);
+        if (!base.contains("media/movies/" + name + ".mp4")) continue;
+        const auto archive = "/archive/mov/" + name + ".is";
+        const auto source = disc.file(archive);
+        require(sha256(source) == movie.hash && u32(source, 20) == 30 &&
+                    u32(source, 24) == 48000 && u32(source, 28) == 2,
+                "Unsupported Japanese movie revision: " + name);
+        Bytes compressed;
+        unsigned count = 0;
+        for (const auto &frame : pictures(source)) {
+            count += frame.parts.contains("VSF1") || frame.parts.contains("VSF2");
+            if (const auto part = frame.parts.find("ASC1"); part != frame.parts.end())
+                append(compressed, part->second);
+        }
+        require(count == movie.frames && !compressed.empty(), "Japanese movie timing changed: " + name);
+        save(Json{{"path", "media/movies/japanese/" + name + ".wav"}, {"archive", archive},
+                  {"member", "ASC1"}, {"conversion", japanese_movie_conversion},
+                  {"source_sha256", movie.hash}}, wave(audio_pcm(compressed), 2, 48000));
+    }
 }

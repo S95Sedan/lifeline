@@ -1,13 +1,27 @@
 #include "ui/inventory_panel.hpp"
+#include "ui/menu_text.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace lifeline {
 namespace {constexpr math::Vector4 text_color{1,1,1,1};}
+void InventoryPanel::text_language(TextLanguage language){
+    if(text_language_==language)return;
+    text_language_=language;
+    for(auto& panel:panels_)if(panel)panel->movie.japanese_menu=language==TextLanguage::japanese;
+    if(active_&&!closing_)populate();
+}
 void InventoryPanel::initialize(){
     const std::array<std::string,3> names{keywords_?"kw_sel.cf":"item_cs.cf",!keywords_&&category_==1?"item_open4.cf":"item_kl.cf","item_text.cf"};
     decltype(panels_) next;
-    for(unsigned i=0;i<next.size();++i)next[i]=std::make_unique<Panel>(resources_.read_raw("sns/ac.a",names[i]),names[i]);
+    const auto& assets=resources_.asset_directory();
+    if(!menu_font_&&Font::installed(assets))menu_font_.emplace(assets);
+    japanese_text_available_=assets.file_exists(keywords_?"game/inventory/japanese/keyword.bin":"game/inventory/japanese/item.bin");
+    for(unsigned i=0;i<next.size();++i){
+        next[i]=std::make_unique<Panel>(resources_.read_raw("sns/ac.a",names[i]),names[i]);
+        if(menu_font_)prepare_japanese_menu(next[i]->movie,*menu_font_);
+        next[i]->movie.japanese_menu=text_language_==TextLanguage::japanese;
+    }
     panels_=std::move(next);++generation_;row_=0;scroll_=-1;
     // 160f08 registers event 3: the scrolling CF reports g_nAnimationEnd,
     // not a button-id event. Commit the new window after its animation.
@@ -30,11 +44,17 @@ void InventoryPanel::populate(){
         else if(r.fields[3]==3)entries_.push_back(id);
     }
     if(!panels_[1])return;
+    const bool japanese=menu_font_&&japanese_text_available_&&text_language_==TextLanguage::japanese;
+    const auto localized=[&](int id){
+        if(japanese)if(const auto* alternate=inventory_.japanese_text(keywords_?1:0,id))return alternate;
+        return inventory_.record(keywords_?1:0,id);
+    };
+    const auto list_font=japanese?panels_[1]->movie.japanese_menu_font:std::optional<unsigned>{};
     row_=std::clamp(row_,0,entries_.empty()?0:std::min(5,int(entries_.size()-1)));
     if(entries_.size()<7)scroll_=0;
     if(!keywords_&&category_==1){
         for(unsigned i=0;i<3;++i){const auto* r=inventory_.record(0,std::array<int,3>{3,4,7}[i]);const bool owned=r&&r->fields[1]>=0&&flags_[unsigned(r->fields[1])];const auto prefix="text_0"+std::to_string(i+1);
-            panels_[1]->player.set_text(prefix+"_01",owned?r->label:"",40,20,text_color);
+            panels_[1]->player.set_text(prefix+"_01",owned?localized(r->fields[0])->label:"",40,20,text_color,FlashTextAlignment::left,list_font);
             const int quantity=owned?std::clamp(r->quantity(),0,99):0;
             auto count=owned?std::to_string(quantity):"";
             if(owned&&quantity<10)count="0"+count;
@@ -53,11 +73,12 @@ void InventoryPanel::populate(){
     }else{
         std::string list=entries_.size()<7?"@pv50\n":"";
         const unsigned count=std::min<unsigned>(8,unsigned(entries_.size()));
-        for(unsigned i=0;i<count;++i){int index=entries_.size()<7?int(i):(scroll_+int(i))%int(entries_.size());if(index<0)index+=int(entries_.size());list+=inventory_.record(keywords_?1:0,entries_[unsigned(index)])->label+'\n';}
-        panels_[1]->player.set_text("text_KW0",list,40,20,text_color);panels_[1]->player.text_property("text_KW0",3,1);
+        for(unsigned i=0;i<count;++i){int index=entries_.size()<7?int(i):(scroll_+int(i))%int(entries_.size());if(index<0)index+=int(entries_.size());list+=localized(entries_[unsigned(index)])->label+'\n';}
+        panels_[1]->player.set_text("text_KW0",list,japanese?20.f:40.f,20,text_color,FlashTextAlignment::left,list_font);panels_[1]->player.text_property("text_KW0",3,1);
     }
-    const int id=selected();const auto* selected_record=id<0?nullptr:inventory_.record(keywords_?1:0,id);
-    panels_[2]->player.set_text("text_02",selected_record?selected_record->description:"",36,20,text_color);
+    const int id=selected();const auto* selected_record=id<0?nullptr:localized(id);
+    panels_[2]->player.set_text("text_02",selected_record?selected_record->description:"",japanese?20.f:36.f,20,text_color,
+        FlashTextAlignment::left,japanese?panels_[2]->movie.japanese_menu_font:std::optional<unsigned>{});
     panels_[2]->player.pointer(455,5,false);
     panels_[1]->player.pointer(!keywords_&&category_==1?25.f:32.f,(!keywords_&&category_==1?170.f:144.f)+row_*(!keywords_&&category_==1?79.f:50.f),false);
 }

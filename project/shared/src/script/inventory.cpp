@@ -41,6 +41,31 @@ void Inventory::select(unsigned bank,const std::string& member){
 const Inventory::Record* Inventory::record(unsigned bank,int id)const{
     const auto& records=banks_.at(bank);const auto found=records.find(id);return found==records.end()?nullptr:&found->second;
 }
+const Inventory::Record* Inventory::japanese_text(unsigned bank,int id){
+    auto& entries=japanese_text_.at(bank);
+    if(!text_loaded_.at(bank)){
+        const auto& assets=resources_.asset_directory();
+        const auto path=bank==0?"game/inventory/japanese/item.bin":"game/inventory/japanese/keyword.bin";
+        if(assets.file_exists(path)){
+            const auto data=assets.read(path);
+            StateReader source(data);
+            if(source.word()!=1)throw std::runtime_error("Unsupported Japanese inventory text");
+            const auto count=source.word();
+            if(count>512)throw std::runtime_error("Invalid Japanese inventory text count");
+            std::map<int,Record> loaded;
+            for(unsigned i=0;i<count;++i){
+                const auto key=std::bit_cast<int>(source.word());
+                Record text;text.label=source.string();text.description=source.string();
+                if(!loaded.emplace(key,std::move(text)).second)throw std::runtime_error("Duplicate Japanese inventory text");
+            }
+            if(!source.empty())throw std::runtime_error("Trailing Japanese inventory data");
+            entries=std::move(loaded);
+        }
+        text_loaded_[bank]=true;
+    }
+    const auto entry=entries.find(id);
+    return entry==entries.end()?nullptr:&entry->second;
+}
 Bytes Inventory::snapshot()const{
     StateWriter output;output.word(1);
     for(const auto& bank:banks_){output.word(unsigned(bank.size()));for(const auto& [id,record]:bank){for(auto field:record.fields)output.word(std::uint32_t(field));output.string(record.label);output.string(record.description);}}

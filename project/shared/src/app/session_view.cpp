@@ -50,7 +50,10 @@ struct SessionView::Impl {
     unsigned presentation_width=0,presentation_height=0;
     std::unique_ptr<SpeechTask> speech_task;
     unsigned speech_revision=0,room_ticks=0;
-    std::optional<Bytes> speech_normalization,speech_fallback;
+    std::uint64_t speech_generation=0;
+    CommandLanguage command_language=CommandLanguage::english;
+    std::optional<JapaneseCommandCatalog> japanese_commands;
+    std::optional<Bytes> speech_normalization,speech_fallback,japanese_acoustics;
     SpeechTargetScope speech_target_scope;
     Uint64 room_started=0;
     struct Overlay {
@@ -71,6 +74,8 @@ struct SessionView::Impl {
     Impl(const AssetDirectory& a,SDL_Renderer* r,bool quiet,bool load_game,bool title,std::unique_ptr<GameSession> game={}):renderer(r),assets(a),hud(a,r),silent(quiet){
         if(!silent)checked(SDL_InitSubSystem(SDL_INIT_AUDIO));
         session=game?std::move(game):std::make_unique<GameSession>(assets,silent,title?GameSession::Entry::title:load_game?GameSession::Entry::load:GameSession::Entry::tutorial);
+        session->voice_language(app_config().voice_language);
+        session->text_language(app_config().text_language);
         scene_texture.reset(SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,640,448));checked(bool(scene_texture));
         room_started=SDL_GetTicks();
     }
@@ -113,18 +118,43 @@ struct SessionView::Impl {
           panel_view=interaction.view();
           panel_revision=interaction.revision();
     }
+    bool speech_configuration_current() const {
+        return session&&speech_task&&speech_revision==session->context().revision()&&command_language==app_config().command_language;
+    }
     void prepare_speech(){
         if(!session || silent)return;
         const auto& context=session->context();
         if(!context.ready())return;
-        if(!speech_task || speech_revision!=context.revision()){
+        if(!speech_configuration_current()){
             microphone.cancel();microphone.discard_events();if(speech_task)speech_task->cancel();
             if(!speech_normalization)speech_normalization=assets.read("speech/engine/normalization.bin");
-            const auto* acoustics=context.acoustics();
-            if(!acoustics){if(!speech_fallback)speech_fallback=assets.read("speech/engine/acoustics.bin");acoustics=&*speech_fallback;}
-            auto engine=std::make_shared<SpeechRecognizer>(*acoustics,context.model(),*speech_normalization,context.acceptance_threshold());
-            if(speech_task)speech_task->configure_context(context.vocabulary(),SpeechMode::commands,std::move(engine),context.grammar(),context.revision(),1,context.name());
-            else speech_task=std::make_unique<SpeechTask>(context.vocabulary(),SpeechMode::commands,std::move(engine),context.grammar(),speech_backend_configuration(),context.revision(),1,context.name());
+            command_language=app_config().command_language;
+            auto vocabulary=context.vocabulary();
+            std::shared_ptr<const SpeechRecognizer> engine;
+            if(command_language==CommandLanguage::japanese){
+                try{
+                    if(!japanese_commands)japanese_commands.emplace(assets);
+                    if(const auto* pair=japanese_commands->find(context.installed_paths())){
+                        if(!japanese_acoustics)japanese_acoustics=assets.read(japanese_command_acoustics);
+                        const auto model=assets.read(pair->model);
+                        auto translated=SpeechVocabulary(assets.read(pair->vocabulary));
+                        auto japanese_engine=std::make_shared<SpeechRecognizer>(*japanese_acoustics,model,*speech_normalization,context.acceptance_threshold());
+                        if(japanese_engine->word_count()!=translated.words().size())
+                            throw std::runtime_error("Japanese context and vocabulary do not match");
+                        engine=std::move(japanese_engine);
+                        vocabulary=std::move(translated);
+                    }
+                }catch(const std::exception& error){std::cout<<"Japanese commands unavailable: "<<error.what()<<'\n';}
+                std::cout<<"Command language: "<<(engine?"Japanese":"English (fallback)")<<" | "<<context.name()<<'\n';
+            }
+            if(!engine){
+                const auto* acoustics=context.acoustics();
+                if(!acoustics){if(!speech_fallback)speech_fallback=assets.read("speech/engine/acoustics.bin");acoustics=&*speech_fallback;}
+                engine=std::make_shared<SpeechRecognizer>(*acoustics,context.model(),*speech_normalization,context.acceptance_threshold());
+            }
+            ++speech_generation;
+            if(speech_task)speech_task->configure_context(std::move(vocabulary),SpeechMode::commands,std::move(engine),context.grammar(),speech_generation,1,context.name());
+            else speech_task=std::make_unique<SpeechTask>(std::move(vocabulary),SpeechMode::commands,std::move(engine),context.grammar(),speech_backend_configuration(),speech_generation,1,context.name());
             speech_revision=context.revision();speech_target_scope={};
         }
         auto scope=battle_speech_target_scope(session->combat_targets(),session->combat_panel().active());
@@ -180,7 +210,7 @@ struct SessionView::Impl {
             if(e.type==SDL_EVENT_WINDOW_FOCUS_GAINED)focused=true;
             if(e.type==SDL_EVENT_WINDOW_FOCUS_LOST){focused=false;microphone.cancel();if(speech_task)speech_task->cancel();return;}
             if(focused && session){
-                const bool can_start=session->listening()&&speech_task&&speech_revision==session->context().revision()&&speech_task->ready()&&!speech_task->busy();
+                const bool can_start=session->listening()&&speech_configuration_current()&&speech_task->ready()&&!speech_task->busy();
                 const bool recording=microphone.recording();microphone.event(e,selected,can_start);
                 if(!recording && microphone.recording())session->speech_attempt();
             }
@@ -250,11 +280,13 @@ struct SessionView::Impl {
                     if(session->control_panel().active()&&session->control_panel().type()==5&&!silent){microphone.prepare();microphone.update();}
                     session->control_panel().microphone_sample(microphone.meter_sample());
                     const bool was_paused=session->pause().active();
+                    session->voice_language(app_config().voice_language);
+                    session->text_language(app_config().text_language);
                     const auto input=pad.sample_state();session->buttons(input.buttons,input.pause);session->microphone_sample(microphone.meter_sample());session->advance();
                     sync_title_menu();
                     sync_movie_skip(SDL_GetTicks());
                     if(!was_paused&&session->pause().active()){microphone.cancel();if(speech_task)speech_task->cancel();}
-                    if(speech_task&&speech_revision!=session->context().revision()){
+                    if(speech_task&&!speech_configuration_current()){
                         microphone.cancel();microphone.discard_events();speech_task->cancel();
                     }
                     sync_panel();
@@ -303,8 +335,8 @@ struct SessionView::Impl {
                 script_interface->render_effects(session->live_effects());
                 script_interface->render_combat(session->combat_panel(),session->camera());
                 script_interface->render(ScriptInterfaceDisplay::Layer::foreground);
-                if(title_exit)title_exit->render();
-                const bool ready=focused && session && session->listening() && speech_task && speech_revision==session->context().revision() && speech_task->ready() && !speech_task->busy();
+                if(title_exit)title_exit->render(app_config().text_language);
+                const bool ready=focused && session && session->listening() && speech_configuration_current() && speech_task->ready() && !speech_task->busy();
                 if(ready)microphone.prepare();
                 // A hit or dialogue can disable listening between press and
                 // release. Drain the device and finish the release tail even
@@ -328,7 +360,7 @@ struct SessionView::Impl {
                 if(speech_task&&!session->pause().active())if(auto result=speech_task->take()){
                     const auto score=speech_score(*result);
                     const auto threshold=session->context().acceptance_threshold();
-                    const bool current=result->context_generation==session->context().revision()&&session->listening();
+                    const bool current=speech_configuration_current()&&result->context_generation==speech_generation&&session->listening();
                     if(current&&score)session->recognition_score(std::uint16_t(*score),result->word_id.has_value() || !result->text.empty());
                     const bool accepted=result->status==SpeechResultStatus::final&&result->error.empty()&&result->rejection==SpeechRejection::none&&score&&*score>=threshold;
                     if(current&&accepted&&(result->components.empty()?session->respond(result->text):session->respond(result->components))){
@@ -377,7 +409,7 @@ struct SessionView::Impl {
             if(settings)settings->render();
             else if(session&&session->pause().active()){
                 if(!pause_display)pause_display=std::make_unique<PauseDisplay>(assets,renderer);
-                pause_display->render(session->pause());
+                pause_display->render(session->pause(),app_config().text_language);
             }
             return;
         }
@@ -424,5 +456,13 @@ bool SessionView::options_requested()const{return impl_->session->options_menu()
 bool SessionView::quit_requested()const{return impl_->title_exit&&impl_->title_exit->requested();}
 std::optional<unsigned> SessionView::title_selection()const{return impl_->title_exit&&impl_->title_exit->owns_input()?std::optional(impl_->title_exit->selection()):std::nullopt;}
 bool SessionView::settings_open()const{return bool(impl_->settings);}
-void SessionView::finish_options(){impl_->session->finish_options();impl_->pad=ScriptPad{};impl_->microphone.cancel();impl_->room_started=SDL_GetTicks();impl_->room_ticks=0;}
+void SessionView::finish_options(){
+    impl_->session->voice_language(app_config().voice_language);
+    impl_->session->text_language(app_config().text_language);
+    impl_->session->finish_options();
+    impl_->pad=ScriptPad{};
+    impl_->microphone.cancel();
+    impl_->room_started=SDL_GetTicks();
+    impl_->room_ticks=0;
+}
 }

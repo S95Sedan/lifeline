@@ -20,6 +20,8 @@ add_library(lifeline-flash STATIC
     src/ui/combat_targets.cpp
     src/ui/bonus.cpp
     src/ui/menus.cpp
+    src/ui/font.cpp
+    src/ui/menu_text.cpp
     src/ui/pc_options_panel.cpp
     src/ui/pc_options.cpp
     src/ui/pc_options_rows.cpp
@@ -28,6 +30,7 @@ add_library(lifeline-flash STATIC
     src/ui/movie_skip_display.cpp
     src/ui/title.cpp
     src/ui/title_exit.cpp
+    src/ui/title_layout.cpp
     src/rendering/lighting.cpp
     src/rendering/model.cpp
     src/rendering/presentation.cpp
@@ -55,7 +58,6 @@ add_library(lifeline-script-assets STATIC
     src/game/collision_grid.cpp
     src/game/routes.cpp
     src/game/scene.cpp
-    src/ui/font.cpp
     src/ui/script_display.cpp
     src/script/audio_streams.cpp
     src/script/sound.cpp

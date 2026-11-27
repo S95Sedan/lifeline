@@ -1,4 +1,5 @@
 #include "ui/settings_typography.hpp"
+#include <SDL3/SDL_stdinc.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -120,6 +121,60 @@ std::string settings_caption(std::string value){
     for(auto& c:value)c=char(std::toupper(static_cast<unsigned char>(c)));
     if(dimension!=std::string::npos)value[dimension+1]='x';
     return value;
+}
+std::string wrap_settings_message(std::string_view value,const FlashFont& font,float width,float size,unsigned lines){
+    // Device names and platform errors are UTF-8. Display them as literal
+    // text using the native menu atlas, whose renderer also reads CF directives.
+    std::string plain;
+    auto input=value.data();
+    auto bytes=value.size();
+    while(bytes){
+        const auto character=SDL_StepUTF8(&input,&bytes);
+        if(!character)break;
+        if(character=='\n')plain+='\n';
+        else if(character==' '||character=='\t'||character=='\r')plain+=' ';
+        else if(character<128&&character!='@'&&std::ranges::find(font.characters,character)!=font.characters.end())plain+=char(character);
+        else plain+='?';
+    }
+    const auto advance=[&](unsigned char character){
+        if(character==' ')return size*.25f;
+        const auto glyph=std::ranges::find(font.characters,unsigned(character));
+        return glyph==font.characters.end()?0.f:size*font.advances[glyph-font.characters.begin()];
+    };
+    const auto fit=[&](std::string_view text,float available){
+        float extent=0;
+        std::size_t count=0;
+        for(char character:text){
+            extent+=advance(character);
+            if(extent>available)break;
+            ++count;
+        }
+        return count;
+    };
+    // The last glyph's quad can extend beyond its advance.
+    const auto limit=width-size;
+    std::string message;
+    std::string_view remaining=plain;
+    for(unsigned row=0;row<lines&&!remaining.empty();++row){
+        while(remaining.starts_with(' '))remaining.remove_prefix(1);
+        if(remaining.empty())break;
+        const auto line=remaining.substr(0,remaining.find('\n'));
+        auto count=fit(line,limit);
+        const bool wraps=count<line.size();
+        const bool truncate=row+1==lines&&(wraps||line.size()<remaining.size());
+        if(truncate)count=fit(line,limit-advance('.')*3);
+        else if(wraps&&line[count]!=' '){
+            const auto space=line.substr(0,count).rfind(' ');
+            if(space!=std::string_view::npos)count=space;
+        }
+        auto visible=line.substr(0,count);
+        while(visible.ends_with(' '))visible.remove_suffix(1);
+        if(row)message+='\n';
+        message+=visible;
+        if(truncate){message+="...";break;}
+        remaining.remove_prefix(wraps?std::max<std::size_t>(1,count):std::min(remaining.size(),line.size()+1));
+    }
+    return message;
 }
 FlashDraw caption_geometry(std::string value,math::Vector4 bounds,math::Vector4 color){
     for(auto& c:value)c=char(std::toupper(static_cast<unsigned char>(c)));

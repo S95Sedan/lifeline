@@ -5,7 +5,7 @@ AssetDirectory::AssetDirectory(const std::filesystem::path& root) {
     if(!std::filesystem::is_directory(root)) throw std::runtime_error("Cannot open asset folder: "+root.string()+". Run build.bat to prepare game data.");
     root_=std::filesystem::canonical(root);
 }
-std::filesystem::path AssetDirectory::resolve(const std::string& logical_path) const {
+std::filesystem::path AssetDirectory::location(const std::string& logical_path) const {
     if(logical_path.empty() || logical_path.front()=='/' || logical_path.back()=='/' || logical_path.find_first_of("\\:")!=std::string::npos ||
         std::any_of(logical_path.begin(),logical_path.end(),[](unsigned char c){return c<32 || c>126;})) throw std::runtime_error("Invalid external asset path");
     std::size_t start=0;
@@ -17,6 +17,13 @@ std::filesystem::path AssetDirectory::resolve(const std::string& logical_path) c
     }
     const auto file=std::filesystem::weakly_canonical(root_/logical_path),relative=file.lexically_relative(root_);
     if(relative.empty() || relative.is_absolute() || *relative.begin()=="..") throw std::runtime_error("External asset path leaves data folder");
+    return file;
+}
+bool AssetDirectory::file_exists(const std::string& logical_path)const {
+    return std::filesystem::is_regular_file(location(logical_path));
+}
+std::filesystem::path AssetDirectory::resolve(const std::string& logical_path) const {
+    const auto file=location(logical_path);
     if(!std::filesystem::is_regular_file(file)) throw std::runtime_error("Missing external asset: "+logical_path);
     return file;
 }

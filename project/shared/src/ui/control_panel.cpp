@@ -1,5 +1,6 @@
 #include "ui/control_panel.hpp"
 #include "script/memory.hpp"
+#include "ui/menu_text.hpp"
 #include <cmath>
 
 namespace lifeline {
@@ -14,6 +15,10 @@ void ControlPanel::initialize(int type){
     if(type<1||type>5)throw std::runtime_error("Control panel type not connected: "+std::to_string(type));
     const auto name="cp0"+std::to_string(type)+".cf";
     auto next=std::make_unique<Panel>(resources_.read_raw("sns/ac.a",name),name);
+    const auto& assets=resources_.asset_directory();
+    if(!menu_font_&&Font::installed(assets))menu_font_.emplace(assets);
+    if(menu_font_)prepare_japanese_menu(next->movie,*menu_font_);
+    next->movie.japanese_menu=text_language_==TextLanguage::japanese;
     panel_=std::move(next);++generation_;selection_=0;text_.clear();
     if(type==3){text_.assign(11,' ');panel_->player.set_text("text_C0","  ",19,20,{.02734375f,.796875f,.796875f,.5f});panel_->player.text_property("text_C0",3,0);}
     if(type!=5)message(34002,2,1);

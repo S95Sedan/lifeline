@@ -16,10 +16,13 @@ public:
 private:
     Resources& resources_;
     std::array<std::map<int,Record>,2> banks_;
+    std::array<std::map<int,Record>,2> japanese_text_;
+    std::array<bool,2> text_loaded_{};
 public:
     explicit Inventory(Resources& resources):resources_(resources){}
     void select(unsigned bank,const std::string& member);
     const Record* record(unsigned bank,int id)const;
+    const Record* japanese_text(unsigned bank,int id);
     const auto& records(unsigned bank)const{return banks_.at(bank);}
     Bindings bindings();
     void speech_attempt();
