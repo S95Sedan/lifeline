@@ -9,6 +9,7 @@
   <a href="#features">Features</a> ·
   <a href="#build">Build</a> ·
   <a href="#installation">Install</a> ·
+  <a href="#japanese-language-support">Japanese</a> ·
   <a href="#steam-deck">Steam Deck</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#settings">Settings</a> ·
@@ -22,7 +23,8 @@ the same game systems, configurable controls, graphics options and local speech
 recognition. Steam Deck runs natively with OpenGL; Proton is not required.
 
 This repository contains the source code to build the game and its installer.
-You need your own North American **SLUS_208.48** Lifeline ISO to install and play.
+You need your own North American **SLUS_208.48** Lifeline ISO for the base game.
+The optional Japanese language pack uses your **SCPS_150.38** Operator's Side ISO.
 Game data and disc images are not included.
 
 ## Screenshots
@@ -40,6 +42,7 @@ the Modern visual style. Click an image to see it at full size.
 <img src="docs/images/features.svg" alt="Features" width="100%">
 
 - Voice commands processed locally with the original game's speech models.
+- Independent English and Japanese settings for menu text, dialogue audio, and spoken commands.
 - Direct3D 12 on Windows, native OpenGL on Linux/Steam Deck, and software rendering.
 - Windowed, borderless, and fullscreen on Windows/desktop Linux; fullscreen-only on Steam Deck with adjustable rendering resolution.
 - 4:3, 16:9, or automatic aspect ratios, including the Deck's 16:10 display.
@@ -76,21 +79,35 @@ Run `build-installer.bat --no-pause` from a terminal to omit the final key promp
 <a id="installation"></a>
 <img src="docs/images/install.svg" alt="Installation" width="100%">
 
-1. Run your built **`Installer.exe`**.
+1. On a Windows PC, run the installer from [Releases](https://github.com/S95Sedan/lifeline/releases)
+   or run **`build/Installer.exe`** after building from source.
 2. Choose **Windows installation** or **Steam Deck portable folder**.
-3. Select your **SLUS_208.48 Lifeline ISO**, then choose a writable destination and complete the conversion.
+3. Select your **SLUS_208.48 Lifeline ISO** and, optionally, your **SCPS_150.38 Operator's Side ISO**.
+   The border around each disc field turns green when the image verifies. A red border and a
+   message identify an invalid image or a disc selected in the wrong field. Choose a writable
+   destination and complete the conversion.
 4. On Windows, launch **`lifeline.exe`**. For Steam Deck, follow the steps below.
-
-The optional Japanese language pack uses your **SCPS_150.38 Operator's Side ISO**.
-Select it alongside the North American disc during a fresh install, or on its own
-when adding the pack to an existing installation. Use **Options → Audio → Voice
-Language** for dialogue and movie audio and **Options → Microphone → Command
-Language** for spoken commands. Japanese coverage varies by scene and movie.
-The game uses English where Japanese audio or commands are unavailable.
 
 Keep the installed `data/` folder beside the executable. Windows saves and settings
 live in `user/` beside it; Linux uses the user-data location below. The installer
 converts your disc's resources and movies locally; it does not download game content.
+
+## Japanese language support
+
+To add Japanese audio and spoken commands to a current installation, select just
+the **SCPS_150.38** image and choose the existing game folder. Setup preserves
+saves and settings. Use the same install type originally chosen for that folder.
+
+| Setting | What it changes |
+| --- | --- |
+| **Options → Display → Text Language** | Switch the menus between English and Japanese. The base installation supports both. The Japanese pack also supplies matching Japanese item and keyword descriptions. |
+| **Options → Audio → Voice Language** | Switch supported dialogue and movie audio. The pack covers 17,005 voice cues, 10 movie soundtracks, and the original Japanese attract trailer. |
+| **Options → Microphone → Command Language** | Switch recognition for the language you speak. The pack covers 23 compatible contexts, including tutorial practice and the cell door. |
+
+Each setting can be changed independently, including through **Pause → Settings**
+during play. Unmatched audio and unsupported command contexts use English. The
+opening movie after the tutorial uses English audio. The original Japanese
+release speaks English menu phrases when confirming title choices.
 
 ## Steam Deck
 
