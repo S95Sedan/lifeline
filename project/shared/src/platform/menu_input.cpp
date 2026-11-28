@@ -20,9 +20,22 @@ void MenuInput::directions(std::uint64_t now,bool emit) {
 void MenuInput::set(unsigned source,Control control,bool down,std::uint64_t now) {
     auto& held=held_[source][unsigned(control)];if(held==down) return;held=down;
     if(control<=Control::right) {directions(now,true);return;}
-    if(!down && (control==Control::confirm || control==Control::start || control==Control::alternate)) actions_.push_back(MenuAction::confirm);
-    if(down) switch(control) {
-        case Control::back:actions_.push_back(MenuAction::back);break;
+    if(!down) {
+        // Desktop controller mappings can deliver both A and Return. Wait
+        // until both sources release so one press cannot confirm twice.
+        if(control==Control::confirm && std::none_of(held_.begin(),held_.end(),[](const auto& device){return device[unsigned(Control::confirm)];}))
+            actions_.push_back(MenuAction::confirm);
+        else if(control==Control::start || control==Control::alternate)
+            actions_.push_back(MenuAction::confirm);
+        return;
+    }
+    switch(control) {
+        case Control::back:
+            // Desktop controller mappings can deliver both B and Escape.
+            // Treat overlapping Back inputs as one press across sources.
+            if(std::count_if(held_.begin(),held_.end(),[](const auto& device){return device[unsigned(Control::back)];})==1)
+                actions_.push_back(MenuAction::back);
+            break;
         case Control::escape:actions_.push_back(MenuAction::escape);break;
         case Control::pause:actions_.push_back(MenuAction::pause);break;
         case Control::restart:actions_.push_back(MenuAction::restart);break;

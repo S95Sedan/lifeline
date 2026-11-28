@@ -30,6 +30,11 @@ math::Matrix4 inverse_affine(const math::Matrix4& matrix){
     auto rows=math::Matrix4{{bc*(1/determinant),math::cross_xyz(c[2],c[0])*(1/determinant),math::cross_xyz(c[0],c[1])*(1/determinant),{0,0,0,1}}};
     auto inverse=math::transpose(rows);inverse.columns[3]=math::transform(inverse,{ -c[3].x,-c[3].y,-c[3].z,1});return inverse;
 }
+
+bool lab_instruction(const Invocation& call,unsigned slus_byte,unsigned scps_byte){
+    const auto byte=call.program.dialect()==ScriptDialect::japanese?scps_byte:slus_byte;
+    return call.program.name()=="entry_037.cb"&&call.address==byte/4;
+}
 }
 std::optional<unsigned> Objects::update_commands(bool command_running){
     command_input_observed_=false;
@@ -553,7 +558,7 @@ Bindings Objects::bindings(){
         // doors. Consume the corridor handoff at the end of that setup, before
         // its first visible frame. First-visit cinematics and save loads do not
         // use this override.
-        if(lab_entry_route_&&c.program.name()=="entry_037.cb"&&c.address==0x9fd40/4){
+        if(lab_entry_route_&&lab_instruction(c,0x9fd40,0x9a280)){
             finish_lab_entry();
         }
         command_owner_(c.state);automatic_commands_=actor_commands_enabled_=true;return Reply{};
@@ -573,7 +578,7 @@ Bindings Objects::bindings(){
     for(unsigned opcode:{481u,482u})result.emplace(opcode,Binding{0,0,[this,opcode](const Invocation&){actor_commands_enabled_=opcode==481;return Reply{};}});
     result.emplace(450,Binding{1,0,[this](const Invocation& c){
         route_mode_=int(c.arguments[0]);
-        if(c.program.name()=="entry_037.cb"&&c.address==0x98778/4)finish_lab_entry();
+        if(lab_entry_route_&&lab_instruction(c,0x98778,0x92a18))finish_lab_entry();
         return Reply{false,float(route_mode_)};
     }});
     result.emplace(451,Binding{0,1,[this](const Invocation& c){
@@ -609,8 +614,9 @@ Bindings Objects::bindings(){
         // The testing-room Exit/Hatch 3 handlers shortcut straight to their
         // transition on whole segments 5/24 and 8/9. Use their existing 484
         // path-search branch instead until the actual RS endpoint is reached.
-        if(opcode==463&&exit_approach_&&c.program.name()=="entry_037.cb"&&
-            (c.address==0xa00ec/4||c.address==0xa0190/4||c.address==0xa0614/4||c.address==0xa06b8/4))
+        if(opcode==463&&exit_approach_&&
+            (lab_instruction(c,0xa00ec,0x9a62c)||lab_instruction(c,0xa0190,0x9a6d0)||
+             lab_instruction(c,0xa0614,0x9ab54)||lab_instruction(c,0xa06b8,0x9abf8)))
             segment=exit_approach_arrived()?(exit_approach_->point==0?5:9):-1;
         c.state->integers[c.operands[0]]=opcode==463?segment:opcode==488?int(queued!=-1):queued==-1?-1:queued&0x7fff;
         return Reply{};
@@ -641,9 +647,9 @@ Bindings Objects::bindings(){
         // These doorway workers can also be called by the route's broad
         // arrival segment. Complete the final approach before the worker is
         // allowed to disable speech and fade, not after changing scenes.
-        if(c.program.name()=="entry_037.cb"&&
-            (c.address==0x98210/4||c.address==0x9888c/4||c.address==0x98950/4)){
-            const unsigned point=c.address==0x98210/4?0:34;
+        const bool lab_exit=lab_instruction(c,0x98210,0x924d4);
+        if(lab_exit||lab_instruction(c,0x9888c,0x92b2c)||lab_instruction(c,0x98950,0x92be4)){
+            const unsigned point=lab_exit?0:34;
             const auto target=routes_.position(point);
             const auto delta=target+actor_motion_.position*(-1);
             if(math::dot_xyz(delta,delta)>16.f){

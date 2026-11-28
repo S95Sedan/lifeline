@@ -26,7 +26,15 @@ void ScriptPad::event(const SDL_Event& e,SDL_JoystickID selected,std::uint16_t b
     constexpr std::uint16_t actions[]{0x10,0x40,0x80,0x20,0x4000,0x2000,8,0x2000,0x400,0x800,0x200};
     for(const auto edge:bindings_.event(e,selected)){
         auto mask=actions[unsigned(edge.action)];if(edge.source)gamepad_id_=selected;
-        if(edge.action==InputAction::confirm){if(edge.down)enter_[edge.source]=confirm;mask=enter_[edge.source];if(!edge.down)script_confirmations_.push_back(mask!=0x4000);}
+        if(edge.action==InputAction::confirm){
+            const auto other=1u-edge.source;
+            const bool other_held=bindings_.held(InputAction::confirm,other);
+            // An overlapping source belongs to the press already in progress,
+            // even if the script changed prompts while the button was held.
+            if(edge.down)enter_[edge.source]=other_held?enter_[other]:confirm;
+            mask=enter_[edge.source];
+            if(!edge.down&&!other_held)script_confirmations_.push_back(mask!=0x4000);
+        }
         if(edge.action==InputAction::back){if(edge.down)escape_[edge.source]=edge.source?0x2000:back;mask=escape_[edge.source];}
         masks_[edge.source][unsigned(edge.action)]=edge.down?mask:0;
         if(edge.down&&unsigned(edge.action)<4)direction_edge_=int(edge.action);

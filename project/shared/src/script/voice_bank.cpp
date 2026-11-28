@@ -5,6 +5,17 @@
 #include <algorithm>
 
 namespace lifeline::script {
+VoiceBank::VoiceBank(Resources& resources,bool silent):resources_(resources),silent_(silent){
+    const auto& assets=resources.asset_directory();
+    if(assets.file_exists(dialogue_map_path)){
+        const auto bytes=assets.read(dialogue_map_path);
+        std::istringstream input(std::string(bytes.begin(),bytes.end()));
+        dialogue_map_=DialogueMap(input);
+    }else{
+        japanese_=japanese_voice_paths(assets);
+        regional_calls_=regional_voice_call_paths(assets);
+    }
+}
 bool VoiceBank::select_face(std::span<const std::uint8_t> wav){
     const auto word=[&](std::size_t p){if(p+4>wav.size())throw std::runtime_error("Truncated voice facial track");return unsigned(wav[p])|unsigned(wav[p+1])<<8|unsigned(wav[p+2])<<16|unsigned(wav[p+3])<<24;};
     for(std::size_t p=12;p+8<=wav.size();){
@@ -60,7 +71,7 @@ void VoiceBank::stop(){
     face_channel_.reset();for(auto& channel:channels_)release(channel);
     if(face_){face_->poses[1]=face_->poses[0];face_->poses[3]=face_->poses[2];face_->first_weight=face_->second_weight=0;}
 }
-void VoiceBank::reset(){stop();for(auto& channel:channels_)channel=Playback{};current_.reset();recordings_.clear();name_.clear();}
+void VoiceBank::reset(){stop();for(auto& channel:channels_)channel=Playback{};current_.reset();recordings_.clear();name_.clear();archive_.clear();}
 void VoiceBank::advance(){
     // A render stall can cause several simulation updates in one burst. The
     // authored 60 Hz facial keys must follow consumed voice samples, not those
@@ -86,15 +97,16 @@ void VoiceBank::advance(){
         if(channel.active && !playing(channel)){if(face_channel_==slot)face_channel_.reset();release(channel);}
     }
 }
-void VoiceBank::play(unsigned id){
+void VoiceBank::play(unsigned id,const Invocation* call){
     // 162e80 searches four inactive slots. Saturation leaves the current cue
     // intact; a new cue does not implicitly stop the preceding one.
     unsigned slot=0;while(slot<channels_.size() && channels_[slot].active)++slot;
     if(slot==channels_.size())return;
     // 1630bc..1630d0 skips zero-length directory entries; 1632b4..1632c8
     // returns without starting playback when the cue search is exhausted.
-    const auto found=recordings_.find(id);if(found==recordings_.end())return;
-    const auto bytes=recording(id);SDL_AudioSpec spec{};Uint8* raw=nullptr;Uint32 size=0;
+    const auto bytes=recording(id,call);
+    if(!bytes)return;
+    SDL_AudioSpec spec{};Uint8* raw=nullptr;Uint32 size=0;
     auto* input=SDL_IOFromConstMem(bytes->data(),bytes->size());
     if(!input || !SDL_LoadWAV_IO(input,true,&spec,&raw,&size))throw std::runtime_error(SDL_GetError());
     std::unique_ptr<Uint8,decltype(&SDL_free)> data(raw,SDL_free);
@@ -118,29 +130,90 @@ void VoiceBank::select(const std::string& member){
     // Original 162be0..162c04 stores the nullable resource lookup and returns
     // on a miss. It neither reloads the archive nor stops queued playback.
     // entry_021 deliberately selects its unloaded bank during battle teardown.
-    const auto* files=resources_.find_loaded_files(member);
-    if(!files){recordings_.clear();name_.clear();return;}
+    std::string archive;
+    const auto* files=resources_.first_loaded_files(member,&archive);
+    if(!files){recordings_.clear();name_.clear();archive_.clear();return;}
     std::map<unsigned,ResourceFile> selected;
     for(const auto& file:*files){
-        if(file.conversion!="voice-wav-v1" || !file.bytes)throw std::runtime_error("Voice bank needs installed WAV conversion");
-        const auto path=std::filesystem::path(file.path);const auto stem=path.stem().string();unsigned id=0;
+        constexpr std::string_view regional="voice-wav-v1:";
+        const bool authored=file.conversion.starts_with(regional);
+        if((!authored&&file.conversion!="voice-wav-v1")||!file.bytes)throw std::runtime_error("Voice bank needs installed WAV conversion");
+        const auto path=std::filesystem::path(file.path);
+        const auto stem=authored?file.conversion.substr(regional.size()):path.stem().string();
+        unsigned id=0;
         const auto parsed=std::from_chars(stem.data(),stem.data()+stem.size(),id);
         if(path.extension()!=".wav" || parsed.ec!=std::errc{} || parsed.ptr!=stem.data()+stem.size() || stem.empty() || !selected.emplace(id,file).second)throw std::runtime_error("Invalid installed voice identifier");
         const auto& data=*file.bytes;
         if(data.size()<44 || std::string(data.begin(),data.begin()+4)!="RIFF" || std::string(data.begin()+8,data.begin()+12)!="WAVE")throw std::runtime_error("Invalid installed voice recording");
     }
     if(selected.empty())throw std::runtime_error("Empty installed voice bank");
-    name_=member;recordings_=std::move(selected);
+    name_=member;archive_=std::move(archive);recordings_=std::move(selected);
 }
-std::shared_ptr<const Bytes> VoiceBank::recording(unsigned id)const{
-    const auto found=recordings_.find(id);if(found==recordings_.end())throw std::runtime_error("Missing voice cue "+std::to_string(id)+" in "+name_);
-    const auto& recording=found->second;
-    if(language_==VoiceLanguage::japanese){
-        const auto alternate=japanese_.find(recording.path);
-        if(alternate!=japanese_.end()&&alternate->second!=recording.path&&resources_.asset_directory().file_exists(alternate->second))
-            return std::make_shared<const Bytes>(resources_.asset_directory().read(alternate->second));
+const ResourceFile* VoiceBank::english_cue(unsigned id)const{
+    const auto loaded=recordings_.find(id);
+    if(loaded!=recordings_.end()&&loaded->second.conversion=="voice-wav-v1")return &loaded->second;
+    const auto* base=resources_.regional_files(archive_,name_,false);
+    if(!base)return nullptr;
+    // The installer emits bank mappings for verified corresponding cues in
+    // the same archive and member. A deduplicated WAV can belong to many
+    // different cues, so the WAV path alone cannot identify the English cue.
+    const auto filename="/"+std::to_string(id)+".wav";
+    const auto cue=std::find_if(base->begin(),base->end(),[&](const auto& file){
+        return file.conversion=="voice-wav-v1"&&file.path.ends_with(filename);
+    });
+    return cue==base->end()?nullptr:&*cue;
+}
+std::shared_ptr<const Bytes> VoiceBank::installed_recording(const std::string& path)const{
+    if(path.empty())return {};
+    const auto& assets=resources_.asset_directory();
+    return assets.file_exists(path)?std::make_shared<const Bytes>(assets.read(path)):nullptr;
+}
+std::shared_ptr<const Bytes> VoiceBank::recording(unsigned id,const Invocation* call)const{
+    if(archive_.empty())return {};
+    const auto language=call?call->voice_language.value_or(language_):language_;
+    const bool want_japanese=language==VoiceLanguage::japanese;
+    const auto loaded=recordings_.find(id);
+    const bool authored_japanese=call
+        ?call->program.voice_dialect(call->address)==ScriptDialect::japanese
+        :loaded!=recordings_.end()&&loaded->second.conversion.starts_with("voice-wav-v1:");
+    const bool regional_bank=resources_.has_japanese_recordings();
+    // The PC title uses the cue formulas shared by both originals.
+    const bool shared_title=call&&call->program.name()=="entry_1004.cb"&&archive_=="teru/v/v998.a"&&name_=="998.sv";
+    if(want_japanese&&regional_bank&&(authored_japanese||shared_title)){
+        return resources_.japanese_recording(archive_,name_,id);
     }
-    return recording.bytes;
+    const auto* english=english_cue(id);
+    const auto original=[&]{
+        return !english?nullptr:english->bytes?english->bytes:installed_recording(english->path);
+    };
+    if(want_japanese!=authored_japanese&&regional_bank){
+        const DialogueSite site{call?call->program.name():std::string{},call?call->address*4:0,{archive_,name_,id}};
+        if(const auto* alternate=dialogue_map_.alternate(authored_japanese,site))
+            return english&&*alternate==english->path?original():installed_recording(*alternate);
+    }
+    if(authored_japanese&&regional_bank){
+        const auto* japanese=resources_.japanese_recording_path(archive_,name_,id);
+        if(!japanese)return {};
+        if(call){
+            const auto exact=regional_calls_.english.find({call->program.name(),call->address*4,archive_,name_,id});
+            if(exact!=regional_calls_.english.end())return installed_recording(exact->second);
+        }
+        // Resolve the original bank and numeric cue before comparing paths.
+        // Many distinct cue IDs and banks share a deduplicated Japanese WAV.
+        if(!english)return {};
+        const auto match=japanese_.find(english->path);
+        return match!=japanese_.end()&&match->second==*japanese?original():nullptr;
+    }
+    if(!want_japanese||(!regional_bank&&japanese_.empty()))return original();
+    if(!english)return {};
+    if(call){
+        const auto exact=regional_calls_.japanese.find({call->program.name(),call->address*4,english->path});
+        if(exact!=regional_calls_.japanese.end())
+            return exact->second==english->path?original():installed_recording(exact->second);
+    }
+    const auto match=japanese_.find(english->path);
+    if(match==japanese_.end())return {};
+    return match->second==english->path?original():installed_recording(match->second);
 }
 Bindings VoiceBank::bindings(){
     Bindings result;
@@ -148,7 +221,7 @@ Bindings VoiceBank::bindings(){
     result.emplace(757,Binding{0,0,[this](const Invocation&){return Reply{false,speaking()?1.f:0.f};}});
     result.emplace(715,Binding{1,0,[this](const Invocation& c){
         const auto id=c.arguments[0];if(!std::isfinite(id) || id<0 || id>65535 || id!=std::floor(id))throw std::runtime_error("Invalid voice cue");
-        play(unsigned(id));return Reply{false,0.f};
+        play(unsigned(id),&c);return Reply{false,0.f};
     }});
     result.emplace(716,Binding{0,0,[this](const Invocation&){stop();return Reply{false,0.f};}});
     result.emplace(717,Binding{0,0,[this](const Invocation&){

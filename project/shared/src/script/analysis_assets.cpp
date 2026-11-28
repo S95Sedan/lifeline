@@ -37,7 +37,10 @@ Bindings AnalysisAssets::bindings(){
             if(!files)throw std::runtime_error("Analysis resource is not loaded: "+name);
             const auto table=std::find_if(files->begin(),files->end(),[](const auto& f){return f.conversion=="interaction-tsv-v1";});
             if(table==files->end()||!table->bytes)throw std::runtime_error("Analysis resource has no installed interaction conversion: "+name);
-            interaction_.load(*table->bytes);table_=std::move(name);
+            const auto path="game/interaction/japanese/"+name+".tsv";
+            const auto& assets=resources_.asset_directory();
+            const auto japanese=assets.file_exists(path)?assets.read(path):Bytes{};
+            interaction_.load(*table->bytes,japanese);table_=std::move(name);
         }else {
             // 1459cc/1459d8 retain script pointers, not a copy of their text.
             // Immutable code stays owned; writable data/allocation lifetimes
@@ -98,6 +101,18 @@ std::string AnalysisAssets::label_path()const{
 }
 std::string AnalysisAssets::description_path()const{
     if(!description_)throw std::runtime_error("Analysis description CF has not been selected");return resources_.find_raw(description_()).path;
+}
+std::optional<std::string> AnalysisAssets::regional_path(const std::string& member,bool japanese)const{
+    std::string archive;
+    if(!resources_.first_loaded_files(member,&archive))return {};
+    const auto* resource=resources_.regional_raw(archive,member,japanese);
+    return resource?std::optional{resource->path}:std::nullopt;
+}
+std::optional<std::string> AnalysisAssets::label_path(bool japanese)const{
+    return label_?regional_path(label_(),japanese):std::nullopt;
+}
+std::optional<std::string> AnalysisAssets::description_path(bool japanese)const{
+    return description_?regional_path(description_(),japanese):std::nullopt;
 }
 std::string AnalysisAssets::marker_path(unsigned kind,bool selected)const{
     const auto& read=(selected?highlights_:markers_).at(kind);if(!read)throw std::runtime_error("Analysis marker CF has not been selected");return resources_.installed_raw("sns/ac.a",read()).path;

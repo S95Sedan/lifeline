@@ -114,6 +114,13 @@ Bindings Sound::bindings(){
     }});
     return result;
 }
+void Sound::enable_output(){
+    silent_=false;
+    for(auto& bank:banks_)if(bank)bank->enable_output();
+    for(auto* collection:{&fading_streams_,&direct_streams_})
+        for(auto& stream:*collection)if(stream.audio)stream.audio->enable_output();
+    for(auto& stream:streams_)if(stream.audio)stream.audio->enable_output();
+}
 void Sound::advance(){
     // Direct CAppStream requests have no script music-slot owner. Installed
     // PCM is ready on the first update, then reports the original playing (3)

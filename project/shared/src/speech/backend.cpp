@@ -30,6 +30,11 @@ SpeechTargetScope battle_speech_target_scope(const CombatTargets& targets,bool p
         const auto& group=targets.groups()[enemy];if(!group.source)continue;
         const auto labels=group.source();
         for(unsigned part=0;part<8;++part)if(labels[part]){
+            // The authored SCPS HUD labels are Shift-JIS, while a shared
+            // battle context can still use the English grammar. Without a
+            // label-to-phrase match the authored grammar owns target choice.
+            if(std::any_of(labels[part]->begin(),labels[part]->end(),[](unsigned char c){return c>=0x80;}))
+                return {};
             const auto phrase=normalize_spoken_word(*labels[part]);if(phrase.empty())continue;
             scope.known_parts.push_back(phrase);
             if(enemy==unsigned(selected)&&group.states[part]==1)scope.active_parts.push_back(phrase);

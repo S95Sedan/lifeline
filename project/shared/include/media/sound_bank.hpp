@@ -35,6 +35,7 @@ public:
     bool active(unsigned group,unsigned program,unsigned key)const;
     bool contains(unsigned group,unsigned sequence)const;
     void advance();
+    void enable_output();
     void pause(bool);
     void reverb_preset(unsigned);
     void reverb_depth(float);

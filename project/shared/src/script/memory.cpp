@@ -27,7 +27,7 @@ public:
 }
 void write_script_string(const Invocation& c,float address,const std::string& text){Memory(c).string(offset(address),text);}
 std::string read_script_string(const Invocation& c,float address){return Memory(c).string(offset(address));}
-Bindings memory_bindings(){
+Bindings memory_bindings(ScriptMemoryWrite on_write){
     Bindings result;
     // 142260 calls strlen on the word-addressed script string.
     result.emplace(685,Binding{1,0,[](const Invocation& c){return Reply{false,float(Memory(c).string(offset(float(integer(c.arguments[0]))*4)).size())};}});
@@ -54,16 +54,30 @@ Bindings memory_bindings(){
         const auto address=unsigned(destination),value=unsigned(integer(c.arguments[2]));memory.range(address,4);
         for(unsigned i=0;i<4;++i)memory.write(address+i,value>>(8*i));return Reply{false,0.f};
     }});
-    result.emplace(687,Binding{3,0,[](const Invocation& c){Memory memory(c);const auto address=offset(c.arguments[0]);const int value=integer(c.arguments[1]),count=integer(c.arguments[2]);if(count<0)throw std::runtime_error("Negative script fill size");memory.range(address,unsigned(count));for(unsigned i=0;i<unsigned(count);++i)memory.write(address+i,unsigned(value));return Reply{false,0.f};}});
-    result.emplace(686,Binding{3,0,[](const Invocation& c){Memory memory(c);auto destination=offset(c.arguments[0]),source=offset(c.arguments[1]);const int size=integer(c.arguments[2]);if(size<0)throw std::runtime_error("Negative script copy size");unsigned count=unsigned(size);memory.range(destination,count);memory.range(source,count);
+    result.emplace(687,Binding{3,0,[on_write](const Invocation& c){
+        Memory memory(c);const auto address=offset(c.arguments[0]);const int value=integer(c.arguments[1]),count=integer(c.arguments[2]);if(count<0)throw std::runtime_error("Negative script fill size");
+        memory.range(address,unsigned(count));for(unsigned i=0;i<unsigned(count);++i)memory.write(address+i,unsigned(value));
+        if(on_write&&count)on_write(c,address,{},unsigned(count));
+        return Reply{false,0.f};
+    }});
+    result.emplace(686,Binding{3,0,[on_write](const Invocation& c){Memory memory(c);const auto destination=offset(c.arguments[0]),source=offset(c.arguments[1]);const int size=integer(c.arguments[2]);if(size<0)throw std::runtime_error("Negative script copy size");unsigned count=unsigned(size);memory.range(destination,count);memory.range(source,count);
         // 298e9c copies forward: aligned spans use 16-byte loads/stores,
         // then eight-byte groups and a byte tail. Preserve overlap behavior.
-        auto copy=[&](unsigned count){std::array<unsigned,16> bytes{};for(unsigned i=0;i<count;++i)bytes[i]=memory.read(source+i);for(unsigned i=0;i<count;++i)memory.write(destination+i,bytes[i]);source+=count;destination+=count;};
+        auto from=source,to=destination;
+        auto copy=[&](unsigned count){std::array<unsigned,16> bytes{};for(unsigned i=0;i<count;++i)bytes[i]=memory.read(from+i);for(unsigned i=0;i<count;++i)memory.write(to+i,bytes[i]);from+=count;to+=count;};
         if(count>=32 && ((destination|source)&15)==0){while(count>=32){copy(16);copy(16);count-=32;}while(count>=8){copy(8);count-=8;}}
-        while(count--){copy(1);}return Reply{false,0.f};
+        while(count--)copy(1);
+        if(on_write&&size)on_write(c,destination,source,unsigned(size));
+        return Reply{false,0.f};
     }});
     result.emplace(688,Binding{2,0,[](const Invocation& c){Memory memory(c);return Reply{false,memory.string(offset(c.arguments[0]))==memory.string(offset(c.arguments[1]))?1.f:0.f};}});
-    result.emplace(692,Binding{2,0,[](const Invocation& c){Memory memory(c);const auto destination=offset(c.arguments[0]);auto text=memory.string(destination);text+=memory.string(offset(c.arguments[1]));memory.string(destination,text);return Reply{false,1.f};}});
+    result.emplace(692,Binding{2,0,[on_write](const Invocation& c){
+        Memory memory(c);const auto destination=offset(c.arguments[0]),source=offset(c.arguments[1]);auto text=memory.string(destination);
+        const auto prefix=text.size();text+=memory.string(source);
+        memory.string(destination,text);
+        if(on_write)on_write(c,destination+unsigned(prefix),source,unsigned(text.size()-prefix)+1);
+        return Reply{false,1.f};
+    }});
     result.emplace(689,Binding{3,0,[](const Invocation& c){Memory memory(c);const auto destination=offset(c.arguments[0]);const int format=integer(c.arguments[1]);if(format<0 || format>7)return Reply{false,0.f};
         std::ostringstream output;output.imbue(std::locale::classic());
         if(format==2){if(!std::isfinite(c.arguments[2]))throw std::runtime_error("Invalid formatted script float");output<<std::fixed<<std::setprecision(2)<<std::setw(6)<<c.arguments[2];}

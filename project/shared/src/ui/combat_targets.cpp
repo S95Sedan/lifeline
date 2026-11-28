@@ -4,27 +4,43 @@
 
 namespace lifeline {
 void CombatTargets::reset(){groups_={};displayed_={};enemy_=part_=-1;numbers_={};selected_={};health_=displayed_health_=1;}
-void CombatTargets::install(unsigned enemy,Source source){
+void CombatTargets::install(unsigned enemy,Source source,Translation translate,bool japanese){
     if(enemy>=groups_.size())throw std::runtime_error("Combat target group outside native 0..2 range");
-    groups_[enemy].source=std::move(source);refresh(enemy);
+    auto& group=groups_[enemy];
+    group.source=std::move(source);group.translate=std::move(translate);group.japanese=japanese;
+    refresh(enemy);
 }
 void CombatTargets::install(unsigned enemy,Labels labels){install(enemy,[labels=std::move(labels)]{return labels;});}
 void CombatTargets::states(unsigned enemy,std::array<int,8> states){groups_.at(enemy).states=states;refresh(enemy);}
 void CombatTargets::refresh(unsigned enemy){
     auto& group=groups_.at(enemy);const auto labels=group.source?group.source():Labels{};
+    const auto alternate=group.translate?group.translate(labels):labels;
     // 14af18 replaces the eight body-part fields, but not text_E0 or selection.
     for(unsigned i=0;i<8;++i){
         if(!labels[i])group.states[i]=0;
-        displayed_[i].clear();
-        if(group.states[i]==1)displayed_[i]="@ph32@pv16"+*labels[i];
-        else if(group.states[i]==2)displayed_[i]="@ph32@pv16@c50505030"+*labels[i]+"@pv00\n@ph99@pv16@c99000099X";
+        const auto format=[&](const std::optional<std::string>& label)->std::string{
+            if(!label)return {};
+            if(group.states[i]==1)return "@ph32@pv16"+*label;
+            if(group.states[i]==2)return "@ph32@pv16@c50505030"+*label+"@pv00\n@ph99@pv16@c99000099X";
+            return {};
+        };
+        displayed_[group.japanese][i]=format(labels[i]);
+        displayed_[!group.japanese][i]=format(alternate[i]);
     }
 }
 void CombatTargets::select(int enemy,int part){
     if(enemy>=int(groups_.size()))throw std::runtime_error("Combat target selection outside native group range");
     // 14b740 assigns unformatted text when switching the selected enemy.
-    const auto labels=enemy<0 || !groups_[enemy].source?Labels{}:groups_[enemy].source();
-    for(unsigned i=0;i<9;++i)displayed_[i]=labels[i].value_or("");
+    if(enemy<0)displayed_={};
+    else {
+        const auto& group=groups_[unsigned(enemy)];
+        const auto labels=group.source?group.source():Labels{};
+        const auto alternate=group.translate?group.translate(labels):labels;
+        for(unsigned i=0;i<9;++i){
+            displayed_[group.japanese][i]=labels[i].value_or("");
+            displayed_[!group.japanese][i]=alternate[i].value_or("");
+        }
+    }
     enemy_=enemy;part_=enemy<0?-1:part;
     // The original presentation reads the selected enemy's current service
     // record.  Keep that relationship when selection changes between update
@@ -68,9 +84,14 @@ void CombatTargets::apply_health(FlashPlayer& player)const{
     // The original custom callback replaces the text_el glyph rendering.
     player.set_text("text_el","",2,4);
 }
-void CombatTargets::apply(FlashPlayer& player,FlashTextAlignment alignment)const{
-    for(unsigned i=0;i<8;++i)player.set_text("text_b"+std::to_string(i),displayed_[i],32,16,{1,1,1,1},alignment);
-    player.set_text("text_E0",displayed_[8],32,16,{1,1,1,1},alignment);
+void CombatTargets::apply(FlashPlayer& player,FlashTextAlignment alignment,std::optional<unsigned> japanese_font)const{
+    const auto& labels=displayed();
+    for(unsigned i=0;i<labels.size();++i){
+        const auto& label=labels[i];
+        const bool japanese=std::any_of(label.begin(),label.end(),[](unsigned char c){return c>=0x80;});
+        player.set_text(i<8?"text_b"+std::to_string(i):"text_E0",label,32,16,{1,1,1,1},alignment,
+                        japanese?japanese_font:std::nullopt);
+    }
 }
 std::array<float,2> CombatTargets::selection_position()const{
     constexpr std::array<std::array<float,2>,8> positions{{{-302,171.5f},{-302,195.5f},{-151,171.5f},{-151,195.5f},{8,171.5f},{8,195.5f},{158,171.5f},{158,195.5f}}};

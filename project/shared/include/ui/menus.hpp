@@ -35,6 +35,7 @@ private:
     AppConfig graphics_,pending_graphics_;
     std::size_t japanese_voices_;
     bool japanese_commands_;
+    bool original_japanese_scenes_;
     SDL_DisplayID display_=0;
     std::pair<int,int> output_resolution_{0,0};
     std::vector<std::pair<int,int>> resolutions_,borderless_resolutions_,fullscreen_resolutions_;

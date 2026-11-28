@@ -22,6 +22,7 @@ public:
         std::optional<std::array<float,2>> pointer;
         SaveListWindow save_list;
         unsigned save_metadata=0;
+        std::optional<std::array<std::string,2>> tutorial_caption;
         Instance(const ResourceFile& file,const std::string& name):movie(*file.bytes,name),player(movie){}
     };
     struct Draw {unsigned slot;FlashDraw geometry;};
@@ -33,6 +34,15 @@ private:
     bool title_extended_=false,title_quit_selected_=false;
     bool japanese_title_=false;
     std::optional<Font> menu_font_;
+    struct TutorialMessage {std::array<std::string,2> original;bool repeated_failure;};
+    struct TutorialFragment {unsigned address,length,lesson;};
+    struct TutorialText {
+        std::vector<TutorialMessage> messages;
+        std::array<std::map<unsigned,unsigned>,2> sources;
+        std::vector<TutorialFragment> fragments;
+        ScriptDialect dialect=ScriptDialect::north_american;
+    };
+    std::optional<TutorialText> tutorial_messages_;
     std::optional<unsigned> title_selection_;
     bool scene_suspended_=false;
     Fade fade_;
@@ -41,6 +51,8 @@ private:
     std::function<void()> reboot_;
     Instance* get(float);
     void pointer(Instance&,bool down);
+    TutorialText& tutorial_text(ScriptDialect);
+    void set_text(const Invocation&,Instance&,const std::string& field,unsigned byte_address,std::string content);
 public:
     explicit Interface(Resources& resources):resources_(resources){}
     Bindings bindings();
@@ -55,6 +67,7 @@ public:
     bool enabled()const{return enabled_;}
     void title_exit(bool enabled,bool selected){title_extended_=enabled;title_quit_selected_=selected;}
     void japanese_title(bool value);
+    void observe_tutorial_write(const Invocation&,unsigned destination,std::optional<unsigned> source,unsigned count);
     void title_selection(unsigned selection){
         if(title_selection_==selection)return;
         for(auto& slot:slots_)if(slot){

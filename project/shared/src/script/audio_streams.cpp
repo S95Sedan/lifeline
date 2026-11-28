@@ -7,7 +7,7 @@
 namespace lifeline::script {
 namespace {
 int number(float value){const auto n=std::nearbyint(value);if(!std::isfinite(n) || double(n)<std::numeric_limits<int>::min() || double(n)>std::numeric_limits<int>::max())throw std::runtime_error("Invalid streamed audio parameter");return int(n);}
-std::string installed_path(const Resources& resources,std::string name){
+std::string installed_path(const Resources& resources,std::string name,VoiceLanguage language){
     if(name.starts_with("./"))name.erase(0,1);
     // Direct streams in entry_099 use archive/ without a leading slash.
     if(name.starts_with("archive/"))name.insert(0,"/");
@@ -18,6 +18,10 @@ std::string installed_path(const Resources& resources,std::string name){
         if(result)throw std::runtime_error("Ambiguous installed direct stream: "+name);result=&file;
     }
     if(!result)throw std::runtime_error("Direct stream is not converted: "+name);
+    if(language==VoiceLanguage::japanese){
+        const auto alternate="media/audio/streams/japanese/"+std::filesystem::path(result->path).filename().generic_string();
+        if(resources.asset_directory().file_exists(alternate))return alternate;
+    }
     return result->path;
 }
 }
@@ -69,7 +73,7 @@ Bindings Sound::stream_bindings(){
         const int handle=free_audio_handle(false);if(handle<0)return Reply{false,-1.f};
         const int driver=free_pcm_driver();if(driver<0)return Reply{false,-1.f};
         std::optional<std::uint64_t> frames;if(bytes>=0)frames=std::uint64_t(bytes/2048)*2048/16*28/unsigned(channels);
-        auto audio=std::make_unique<PcmStream>(assets_,installed_path(resources_,read_script_string(c,float(pointer)*4.f)),unsigned(channels),unsigned(rate),frames,false,1.f,silent_);
+        auto audio=std::make_unique<PcmStream>(assets_,installed_path(resources_,read_script_string(c,float(pointer)*4.f),c.voice_language.value_or(voice_language_)),unsigned(channels),unsigned(rate),frames,false,1.f,silent_);
         Stream stream;stream.audio=std::move(audio);stream.handle=handle;stream.driver=driver;stream.state=1;
         direct_streams_.push_back(std::move(stream));return Reply{false,float(handle)};
     }});
@@ -127,7 +131,7 @@ Bindings Sound::stream_bindings(){
         const auto address=number(c.arguments[1]),bytes=number(c.arguments[2]),channels=number(c.arguments[3]),rate=number(c.arguments[4]),loop=number(c.arguments[5]);
         if(address<0 || std::size_t(address)>=c.program.size() || channels!=2 || rate<=0 || rate>192000)throw std::runtime_error("Invalid authored stream format");
         std::optional<std::uint64_t> frames;if(bytes>=0)frames=std::uint64_t(bytes/2048)*2048/16*28/unsigned(channels);
-        auto audio=std::make_unique<PcmStream>(assets_,installed_path(resources_,c.program.string(unsigned(address))),unsigned(channels),unsigned(rate),frames,loop>=0,slot==0?0x2300/float(0x3fff):1.f,silent_);
+        auto audio=std::make_unique<PcmStream>(assets_,installed_path(resources_,c.program.string(unsigned(address)),c.voice_language.value_or(voice_language_)),unsigned(channels),unsigned(rate),frames,loop>=0,slot==0?0x2300/float(0x3fff):1.f,silent_);
         streams_[slot]={};
         const auto handle=free_audio_handle(false);
         if(handle>=0){streams_[slot].driver=free_pcm_driver();streams_[slot].audio=std::move(audio);streams_[slot].handle=handle;}

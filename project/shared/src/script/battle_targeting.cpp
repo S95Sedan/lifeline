@@ -5,15 +5,15 @@
 #include <stdexcept>
 
 namespace lifeline::script {
-std::optional<BattleTargetHelper> identify_battle_target_helper(std::span<const std::uint32_t> words,unsigned entry){
-    struct Shape {unsigned length,table_word;std::uint64_t hash;};
+std::optional<BattleTargetHelper> identify_battle_target_helper(std::span<const std::uint32_t> words,unsigned entry,ScriptDialect dialect){
+    struct Shape {unsigned length,table_word;std::uint64_t slus_hash,scps_hash;};
     // Complete function fingerprints: relative branches and normalized enemy
     // table relocation. No room-specific addresses or blanket angle rewrite.
     constexpr Shape shapes[]{
-        {113,19,0xf0d8af4c87d2c1b3ull}, // eligible(enemy)
-        {161,44,0x5469196396bf1451ull}, // closest bearing
-        {172,55,0xd1899770ca8dfdf3ull}, // closest bearing excluding enemy
-        {218,36,0xc9f02bf9b591082aull}, // closer enemy excluding enemy
+        {113,19,0xf0d8af4c87d2c1b3ull,0x26aab6a159bfbdebull}, // eligible(enemy)
+        {161,44,0x5469196396bf1451ull,0xb0d2f951f12d4301ull}, // closest bearing
+        {172,55,0xd1899770ca8dfdf3ull,0xa759c379bcb04fd3ull}, // closest bearing excluding enemy
+        {218,36,0xc9f02bf9b591082aull,0xc962322f186593aaull}, // closer enemy excluding enemy
     };
     for(unsigned kind=0;kind<std::size(shapes);++kind){
         const auto& shape=shapes[kind];if(entry+shape.length>words.size())continue;
@@ -27,7 +27,7 @@ std::optional<BattleTargetHelper> identify_battle_target_helper(std::span<const 
             const auto normalized=word==table?0xfffffffeu:word>=entry&&word<entry+shape.length?0x80000000u+word-entry:word;
             hash=(hash^normalized)*1099511628211ull;
         }
-        if(hash==shape.hash)return BattleTargetHelper{kind,table};
+        if(hash==(dialect==ScriptDialect::japanese?shape.scps_hash:shape.slus_hash))return BattleTargetHelper{kind,table};
     }
     return {};
 }

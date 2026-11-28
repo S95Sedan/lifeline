@@ -17,6 +17,7 @@ class Movies {
         bool paused=false,loop=false,owned=false,skipping=false;
         int audio=-1;
         std::string name;
+        VoiceLanguage language=VoiceLanguage::english;
         std::unique_ptr<MoviePlayback> playback;
         std::array<int,6> properties{};
         std::array<AssetImage,2> buffers{{{"movie",0,0,{}},{"movie",0,0,{}}}};
@@ -26,7 +27,7 @@ class Movies {
     mutable unsigned scaled_frame_=0;
     std::function<int()> reserve_audio_;
     std::function<void(int)> release_audio_;
-    void start(unsigned,const std::string&,bool loop);
+    void start(unsigned,const std::string&,bool loop,VoiceLanguage);
     void stop(unsigned);
     void complete(unsigned,bool player_skip=false);
     unsigned handle(unsigned)const;
@@ -49,6 +50,7 @@ public:
     unsigned fullscreen_frame()const; // One-based decoded picture, like opcode 812.
     bool request_skip_fullscreen(std::uint64_t expected_generation);
     void advance();
+    void enable_output(){silent_=false;}
     void pause(bool);
     void close_audio_channel(int);
     void render(AssetImage&)const;

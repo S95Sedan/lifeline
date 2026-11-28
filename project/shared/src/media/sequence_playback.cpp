@@ -34,6 +34,7 @@ struct SequencePlayback::Impl {
 SequencePlayback::SequencePlayback(const AssetDirectory& assets,const std::string& path,bool silent):impl_(std::make_unique<Impl>(assets,path,silent)){}
 SequencePlayback::~SequencePlayback()=default;
 void SequencePlayback::advance(){impl_->advance();}
+void SequencePlayback::enable_output(){impl_->silent=false;}
 void SequencePlayback::pause(bool value){if(impl_->stream){const bool ok=value?SDL_PauseAudioStreamDevice(impl_->stream.get()):SDL_ResumeAudioStreamDevice(impl_->stream.get());if(!ok)throw std::runtime_error(SDL_GetError());}impl_->paused=value;}
 void SequencePlayback::fade(unsigned ticks){if(!ticks){impl_->music.stop();impl_->stopped=true;impl_->stream.reset();}else{impl_->fade_ticks=ticks;impl_->fade_samples=0;}}
 bool SequencePlayback::active()const{return (!impl_->stopped && impl_->music.active()) || (impl_->stream && SDL_GetAudioStreamQueued(impl_->stream.get())>0);}

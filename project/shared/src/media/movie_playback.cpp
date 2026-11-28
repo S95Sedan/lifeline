@@ -37,7 +37,9 @@ struct MoviePlayback::Impl {
             !width || !height || width>640 || height>448 || width%16 || height%16 || rate!=30 ||
             !((hz==48000 && channels==2 && samples && priming==1024) || (!hz && !channels && !samples && !priming)) || !total_pictures || total_pictures>timeline || timeline>100000 || samples>48000ULL*3600 || initial>=timeline)
             throw std::runtime_error("Invalid cinematic metadata");
-        opening_sections=name=="s0"&&width==640&&height==448&&timeline==10447&&total_pictures==10406&&samples==16715776;
+        opening_sections=name=="s0"&&width==640&&height==448&&total_pictures==10406&&
+            ((movie=="s0"&&timeline==10447&&samples==16715776)||
+             (movie=="japanese/s0"&&timeline==10416&&samples==16665600));
         const auto media=assets.resolve(installed::movie(movie,".mp4"));
         aperture={0,0,width,height};
         auto aperture_path=media;aperture_path.replace_extension(".aperture");
@@ -48,7 +50,7 @@ struct MoviePlayback::Impl {
                aperture.x>width||aperture.y>height||aperture.width>width-aperture.x||aperture.height>height-aperture.y)
                 throw std::runtime_error("Invalid movie aperture metadata");
         }
-        if(movie==name&&!capture&&audio&&samples&&language==VoiceLanguage::japanese){
+        if(movie==name&&!capture&&samples&&language==VoiceLanguage::japanese){
             const auto alternate=installed::movie("japanese/"+name,".wav");
             if(assets.file_exists(alternate)){
                 const auto path=assets.resolve(alternate);
@@ -64,6 +66,16 @@ struct MoviePlayback::Impl {
                 if(!extent||extent%4||extent/4>samples||std::filesystem::file_size(path)!=44ULL+extent)
                     throw std::runtime_error("Invalid Japanese cinematic audio extent");
                 japanese_samples=extent/4;
+                const auto timing=installed::movie("japanese/"+name,".timing");
+                if(assets.file_exists(timing)){
+                    const auto data=assets.read(timing);
+                    std::istringstream regional(std::string(data.begin(),data.end()));
+                    unsigned frames=0,pictures=0;
+                    if(!(regional>>version>>frames>>pictures)||regional>>extra||version!="lifeline-movie-timing-1"||
+                        pictures!=total_pictures||frames<pictures||frames>timeline)
+                        throw std::runtime_error("Invalid Japanese cinematic timing");
+                    timeline=frames;samples=japanese_samples;
+                }
             }
         }
         decoder=std::make_unique<MovieDecoder>(media,capture||japanese_audio.is_open(),priming);

@@ -71,6 +71,7 @@ PcmStream::PcmStream(const AssetDirectory& assets,const std::string& path,unsign
     :impl_(std::make_unique<Impl>(assets,path,channels,rate,frames,repeat,gain,silent)){}
 PcmStream::~PcmStream()=default;
 void PcmStream::advance(){impl_->advance();}
+void PcmStream::enable_output(){impl_->silent=false;}
 void PcmStream::pause(bool value){
     if(impl_->stream){const bool ok=value?SDL_PauseAudioStreamDevice(impl_->stream.get()):SDL_ResumeAudioStreamDevice(impl_->stream.get());if(!ok)throw std::runtime_error(SDL_GetError());}
     impl_->paused=value;

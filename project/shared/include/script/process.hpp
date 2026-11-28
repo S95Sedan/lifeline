@@ -1,6 +1,7 @@
 #pragma once
 #include "script/runtime.hpp"
 #include "script/curves.hpp"
+#include "script/memory.hpp"
 #include <array>
 #include <bit>
 #include <deque>
@@ -28,10 +29,15 @@ private:
         std::shared_ptr<std::map<std::uint32_t,std::uint32_t>> arrays=std::make_shared<std::map<std::uint32_t,std::uint32_t>>();
     };
     std::map<std::int32_t,ScriptGroup> groups_;
-    std::map<std::string,std::int32_t> group_names_;
+    std::map<std::pair<std::string,ScriptDialect>,std::int32_t> group_names_;
     std::int32_t next_group_=2;
     std::int32_t default_group_=1;
-    FileLoader file_loader_;
+    FileLoader file_loader_,japanese_scene_loader_;
+    std::function<std::vector<std::uint8_t>(const std::string&,ScriptDialect)> regional_voice_loader_;
+    ScriptMemoryWrite memory_write_;
+    std::map<std::string,std::map<std::uint32_t,std::uint32_t>> voice_continuations_;
+    bool japanese_voice_=false;
+    std::optional<VoiceLanguage> recording_language_;
     struct Worker {
         State state;
         std::unique_ptr<Runtime> runtime;
@@ -49,6 +55,7 @@ private:
     std::function<std::vector<std::uint8_t>()> capture_inventory_;
     std::function<void(std::span<const std::uint8_t>)> restore_inventory_;
     std::function<std::int32_t(std::span<const std::uint8_t>,int,int)> saved_inventory_value_;
+    std::function<bool(std::uint32_t)> saved_scene_available_;
     std::function<void(const std::string&,std::vector<std::uint8_t>)> store_context_;
     std::function<std::optional<std::vector<std::uint8_t>>(const std::string&)> load_context_;
     // Preserved process option written by 365. Its gameplay consumer has not
@@ -56,9 +63,10 @@ private:
     bool scene_script_option_=false;
     float command_timer_=-1;
     std::function<void(std::string_view)> trace_;
-    void start(unsigned slot,std::uint32_t address,std::optional<unsigned> event={},std::optional<std::int32_t> group={});
+    void start(unsigned slot,std::uint32_t address,std::optional<unsigned> event={},std::optional<std::int32_t> group={},
+               std::optional<VoiceLanguage> inherited_language={});
     const Program& current_program() const;
-    std::int32_t load_script(const std::string&);
+    std::int32_t load_script(const std::string&,ScriptDialect=ScriptDialect::north_american);
     void finish_group(std::int32_t);
     void replace(unsigned slot,std::uint32_t address,std::optional<unsigned> event={});
     void reset_command(const Invocation&);
@@ -68,11 +76,12 @@ private:
     int free_slot() const;
 public:
     enum class Entry { startup, manual };
-    Process(std::shared_ptr<const Program>,EventTable,Bindings,Entry=Entry::startup,std::function<void(std::string_view)> trace={});
+    Process(std::shared_ptr<const Program>,EventTable,Bindings,Entry=Entry::startup,std::function<void(std::string_view)> trace={},
+            std::map<std::string,std::map<std::uint32_t,std::uint32_t>> voice_continuations={});
     Process(const Process&)=delete;
     Process& operator=(const Process&)=delete;
-    unsigned spawn(std::uint32_t address);
-    unsigned spawn_from(unsigned worker,std::uint32_t address);
+    unsigned spawn(std::uint32_t address,std::optional<unsigned> event={});
+    unsigned spawn_from(unsigned worker,std::uint32_t address,std::optional<unsigned> event={});
     unsigned dispatch(unsigned event);
     unsigned dispatch_from(unsigned worker,unsigned event);
     void stop(unsigned slot,bool interrupt_current=true);
@@ -80,11 +89,18 @@ public:
     void command_owner(State*);
     void dispatch_command(unsigned event);
     void file_loader(FileLoader loader){file_loader_=std::move(loader);}
+    void japanese_scene_loader(FileLoader loader){japanese_scene_loader_=std::move(loader);}
+    void regional_voice_loader(decltype(regional_voice_loader_) loader){regional_voice_loader_=std::move(loader);}
+    void on_memory_write(ScriptMemoryWrite callback){memory_write_=std::move(callback);}
+    void japanese_voice(bool enabled){japanese_voice_=enabled;}
+    void recording_language(VoiceLanguage language){recording_language_=language;}
     void inventory_checkpoint(std::function<std::vector<std::uint8_t>()> capture,std::function<void(std::span<const std::uint8_t>)> restore){capture_inventory_=std::move(capture);restore_inventory_=std::move(restore);}
     void context_storage(std::function<void(const std::string&,std::vector<std::uint8_t>)> store,std::function<std::optional<std::vector<std::uint8_t>>(const std::string&)> load){store_context_=std::move(store);load_context_=std::move(load);}
     void saved_inventory_query(std::function<std::int32_t(std::span<const std::uint8_t>,int,int)> query){saved_inventory_value_=std::move(query);}
+    void saved_scene_available(std::function<bool(std::uint32_t)> available){saved_scene_available_=std::move(available);}
     std::int32_t start_external(const std::string& name){return load_script(name);}
-    std::int32_t start_scene(const std::string& name);
+    std::int32_t start_scene(const std::string& name,ScriptDialect=ScriptDialect::north_american,
+                             const std::string& events={});
     void complete_scene(std::int32_t handle,std::int32_t result);
     void retire_scene(std::int32_t handle);
     std::int32_t group_result(std::int32_t group)const{return groups_.at(group).result;}
@@ -109,6 +125,8 @@ public:
         return result;
     }
     std::int32_t scene_number() const {return scene_number_;}
+    std::uint32_t play_ticks()const{return play_ticks_;}
+    void play_ticks(std::uint32_t value){play_ticks_=value;}
     void capture_context(const std::string& name);
     std::vector<std::uint8_t> context_snapshot()const;
     bool restore_context(const std::string& name);

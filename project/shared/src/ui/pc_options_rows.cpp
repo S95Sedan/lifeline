@@ -91,7 +91,8 @@ std::vector<OptionsController::SettingsRow> OptionsController::settings_rows()co
         {"MUSIC VOLUME",std::to_string(pending_graphics_.audio.music)+"%","Adjust streamed and sequenced music.\nLeft / Right: 5% steps. 0%: mute.\nA music sample previews the level."}};
         if(japanese_voices_)
             rows.push_back({"VOICE LANGUAGE",pending_graphics_.voice_language==VoiceLanguage::japanese?"Japanese":"English",
-                std::to_string(japanese_voices_)+" cues have Japanese audio.\nUnmatched dialogue plays in English.\nSwitching plays a sample."});
+                original_japanese_scenes_?"New recordings use this choice.\nNew scenes load the matching script.":
+                std::to_string(japanese_voices_)+" cues have Japanese audio.\nUnmatched dialogue is silent."});
         rows.push_back({"RESTORE DEFAULTS",{},"Restore default audio settings."});
         rows.push_back({"BACK",{},back});
         return rows;

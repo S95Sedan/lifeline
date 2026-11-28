@@ -1,6 +1,7 @@
 #include "script/runtime.hpp"
 #include "script/battle_targeting.hpp"
 #include "script/save_menu.hpp"
+#include "media/voice_language.hpp"
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -56,7 +57,11 @@ float divide(float numerator,float denominator){
     return std::bit_cast<float>(sign|(std::uint32_t(exponent)<<23)|(std::uint32_t(quotient)&0x7fffffu));
 }
 }
-Runtime::Runtime(std::shared_ptr<const Program> p,State& state,const Bindings& bindings,std::uint32_t entry):program_(std::move(p)),state_(state),bindings_(bindings),pc_(entry){
+Runtime::Runtime(std::shared_ptr<const Program> p,State& state,const Bindings& bindings,std::uint32_t entry,
+                 const std::map<std::uint32_t,std::uint32_t>* voice_continuations,const bool* japanese_voice,
+                 std::optional<VoiceLanguage> sequence_language,const std::optional<VoiceLanguage>* recording_language)
+    :program_(std::move(p)),state_(state),bindings_(bindings),voice_continuations_(voice_continuations),
+     japanese_voice_(japanese_voice),sequence_language_(sequence_language),recording_language_(recording_language),pc_(entry){
     if(!program_)throw std::invalid_argument("Missing event program");jump(entry);
 }
 void Runtime::fail(const std::string& why) const {
@@ -75,7 +80,7 @@ void Runtime::push(Value v){
     (*state_.expression_cells)[std::size_t(cell)]=v.number;
     // 103c00 uses tag 2 for native scalar results; explicit literal/variable
     // handlers use type in the upper half and local index in the lower half.
-    const auto tag=v.type==2&&program_->word(pc_)!=889?2u:(v.type<<16)|((v.type==1||v.type==3)?v.index:0u);
+    const auto tag=v.type==2&&program_->opcode(pc_)!=889?2u:(v.type<<16)|((v.type==1||v.type==3)?v.index:0u);
     (*state_.expression_cells)[std::size_t(cell)+1]=float(tag);
     expression_top_+=2;expression_.push_back(v);
 }
@@ -97,7 +102,21 @@ void Runtime::release_arrays(std::vector<std::uint32_t>& arrays){
 Runtime::~Runtime(){release_arrays(arrays_);for(auto& frame:frames_)release_arrays(frame.arrays);}
 void Runtime::restore(){for(auto i=saved_.rbegin();i!=saved_.rend();++i){if(i->type==1)state_.integers[i->index]=i->integer;else state_.floats[i->index]=i->value;}saved_.clear();release_arrays(arrays_);}
 Result Runtime::step(){
-    const auto op=program_->word(pc_);const auto w=[&](unsigned n){return program_->word(pc_+n);};
+    const auto language=sequence_language_.value_or(japanese_voice_&&*japanese_voice_?VoiceLanguage::japanese:VoiceLanguage::english);
+    const auto voice=recording_language_?recording_language_->value_or(language):language;
+    const bool japanese_voice=voice==VoiceLanguage::japanese;
+    if(japanese_voice!=(program_->dialect()==ScriptDialect::japanese)){
+        if(const auto entry=program_->regional_voice_entry(pc_))jump(*entry);
+    }
+    const auto op=program_->opcode(pc_);
+    if(program_->dialect()==ScriptDialect::north_american&&op==887&&voice_continuations_&&japanese_voice){
+        const auto continuation=voice_continuations_->find(pc_);
+        if(continuation!=voice_continuations_->end()){
+            if(program_->word(continuation->second)!=887)fail("Japanese voice branch does not match the program");
+            jump(continuation->second);
+        }
+    }
+    const auto w=[&](unsigned n){return program_->word(pc_+n);};
     const auto native=bindings_.find(op);
     const bool chain_expression=op==887 || op==888 || op==889 || op==890 || op==891 || op==893 || op==900 || op==901;
     const bool chain_binding=native!=bindings_.end() && native->second.chains_arguments;
@@ -122,7 +141,7 @@ Result Runtime::step(){
         // both lift interpolation helpers).  The parameters still belong to
         // this call and remain pending while the diagnostic executes.
         auto declaration=target;
-        while(declaration+2<program_->size() && program_->word(declaration)==676)declaration+=2;
+        while(declaration+2<program_->size() && program_->opcode(declaration)==676)declaration+=2;
         const unsigned count=program_->word(declaration)==33?program_->word(declaration+1):0;
         const auto explicit_count=std::min<std::size_t>(count,arguments_.size());
         const auto missing=count-explicit_count;
@@ -212,7 +231,18 @@ Result Runtime::step(){
         // 1117e0/111840 call the original single-precision sin/cos services.
         push({op==75?std::sin(value):std::cos(value)});++pc_;break;
     }
-    case 109:case 110:{if(arguments_.empty())fail("flag argument count");const auto flag=integer(arguments_.back());if(flag<0 || flag>=32768)fail("flag index outside original bank");state_.flags[flag]=op==109;arguments_.pop_back();push({op==109?1.f:0.f});++pc_;break;}
+    case 109:case 110:{
+        if(program_->dialect()==ScriptDialect::japanese){
+            // SCPS 175e28 / 175dc8: inline flag number, no scalar result.
+            const auto flag=w(1);
+            if(flag>=32768)fail("flag index outside original bank");
+            state_.flags[flag]=op==109;pc_+=2;break;
+        }
+        if(arguments_.empty())fail("flag argument count");
+        const auto flag=integer(arguments_.back());
+        if(flag<0||flag>=32768)fail("flag index outside original bank");
+        state_.flags[flag]=op==109;arguments_.pop_back();push({op==109?1.f:0.f});++pc_;break;
+    }
     case 111:state_.flags.clear();++pc_;break;
     case 162:{
         if(arguments_.empty() || !std::isfinite(arguments_.back()))fail("invalid millisecond wait");
@@ -275,7 +305,9 @@ Result Runtime::step(){
         const int limit=has_native_save_menu(program_->name())?128*save_slot_count:1024;
         if(size<0 || size>limit)fail("temporary array exceeds native script stack limit");
         const auto count=unsigned(size)+1; // 127714 reserves one additional cell.
-        std::uint64_t base=program_->size();
+        // Regional code extends the executable words, while the authored
+        // mutable data and temporary array offsets retain the base extent.
+        std::uint64_t base=program_->data_size();
         for(const auto& [start,length]:*state_.arrays){if(base+count<=start)break;base=std::max(base,std::uint64_t(start)+length);}
         // Addresses travel through the original float expression ABI. Keep
         // every byte offset exactly representable; never expose host pointers.
@@ -290,7 +322,8 @@ Result Runtime::step(){
         const auto prefix=arguments_.size()-b.arguments;
         std::vector<std::uint32_t> operands;for(unsigned i=0;i<b.operands;++i)operands.push_back(w(i+1));
         Reply reply;
-        try{reply=b.invoke({*program_,pc_,op,std::span<const float>(arguments_).subspan(prefix),operands,&state_});}
+        try{reply=b.invoke({*program_,pc_,op,std::span<const float>(arguments_).subspan(prefix),operands,&state_,
+                            sequence_language_||japanese_voice_?std::optional{language}:std::nullopt});}
         catch(const std::exception& e){fail(e.what());}
         if(reply.waiting)return Result::waiting;
         if(b.chains_arguments)chained_arguments_.insert(chained_arguments_.end(),arguments_.begin()+prefix,arguments_.end());

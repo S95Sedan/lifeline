@@ -10,6 +10,7 @@
 #include "ui/scene_viewport.hpp"
 #include "ui/world_overlay.hpp"
 #include "ui/geometry_batch.hpp"
+#include "ui/font.hpp"
 #include "platform/microphone.hpp"
 #include "speech/recognizer.hpp"
 #include "speech/task.hpp"
@@ -59,7 +60,9 @@ struct SessionView::Impl {
     struct Overlay {
         FlashMovie movie;FlashPlayer player;
         std::map<unsigned,Texture> textures;
-        Overlay(const AssetDirectory& assets,const std::string& path,SDL_Renderer* renderer):movie(assets.read(path),path),player(movie){
+        std::optional<unsigned> japanese_font;
+        Overlay(const AssetDirectory& assets,const std::string& path,SDL_Renderer* renderer,const Font* font=nullptr):movie(assets.read(path),path),player(movie){
+            if(font)japanese_font=font->add_to(movie);
             for(const auto& [id,image]:movie.textures){Texture t(SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,int(image.width),int(image.height)),SDL_DestroyTexture);checked(bool(t));checked(SDL_UpdateTexture(t.get(),nullptr,image.rgba.data(),int(image.width*4)));checked(SDL_SetTextureBlendMode(t.get(),SDL_BLENDMODE_BLEND));textures.emplace(id,std::move(t));}
         }
         void draw(SDL_Renderer* renderer,float x,float y)const{
@@ -68,12 +71,16 @@ struct SessionView::Impl {
         }
     };
     std::unique_ptr<Overlay> panel_label,panel_description;
+    std::optional<Font> analysis_font;
     std::map<std::string,std::unique_ptr<Overlay>> analysis_markers;
     Interaction::View panel_view=Interaction::View::closed;
+    TextLanguage panel_language=TextLanguage::english;
     std::uint64_t flash_generation=0,panel_revision=0;
     Impl(const AssetDirectory& a,SDL_Renderer* r,bool quiet,bool load_game,bool title,std::unique_ptr<GameSession> game={}):renderer(r),assets(a),hud(a,r),silent(quiet){
         if(!silent)checked(SDL_InitSubSystem(SDL_INIT_AUDIO));
-        session=game?std::move(game):std::make_unique<GameSession>(assets,silent,title?GameSession::Entry::title:load_game?GameSession::Entry::load:GameSession::Entry::tutorial);
+        session=game?std::move(game):std::make_unique<GameSession>(assets,silent,
+            title?GameSession::Entry::title:load_game?GameSession::Entry::load:GameSession::Entry::tutorial,
+            std::filesystem::path{},std::nullopt,nullptr,app_config().voice_language);
         session->voice_language(app_config().voice_language);
         session->text_language(app_config().text_language);
         scene_texture.reset(SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,640,448));checked(bool(scene_texture));
@@ -100,21 +107,40 @@ struct SessionView::Impl {
             // The original analysis close/group teardown releases marker CFs.
             analysis_markers.clear();panel_view=interaction.view();return;
         }
-          const auto label=session->analysis_assets().label_path(),description=session->analysis_assets().description_path();
+          const auto& analysis=session->analysis_assets();
+          const auto language=app_config().text_language;
+          const auto& record=*interaction.active();
+          const bool japanese=language==TextLanguage::japanese&&record.japanese;
+          const auto regional_label=analysis.label_path(japanese),regional_description=analysis.description_path(japanese);
+          const auto label=regional_label?*regional_label:analysis.label_path();
+          const auto description=regional_description?*regional_description:analysis.description_path();
+          if(japanese&&(!regional_label||!regional_description)&&!analysis_font&&Font::installed(assets)){
+              analysis_font.emplace(assets);
+              panel_label.reset();
+          }
           if(!panel_label || panel_label->movie.name!=label || panel_description->movie.name!=description){
-              panel_label=std::make_unique<Overlay>(assets,label,renderer);
-              panel_description=std::make_unique<Overlay>(assets,description,renderer);
+              const auto* font=analysis_font?&*analysis_font:nullptr;
+              panel_label=std::make_unique<Overlay>(assets,label,renderer,regional_label?nullptr:font);
+              panel_description=std::make_unique<Overlay>(assets,description,renderer,regional_description?nullptr:font);
               panel_view=Interaction::View::closed;
         }
-          if(panel_view!=interaction.view() || panel_revision!=interaction.revision()){
+          const bool new_selection=panel_view!=interaction.view()||panel_revision!=interaction.revision();
+          if(new_selection){
             panel_label->player.seek(0);panel_description->player.seek(0);
-            panel_label->player.set_text("text_N02",interaction.active()->label,26,26,{.02734375f,.796875f,.796875f,.5f});
+          }
+          if(new_selection||panel_language!=language){
+            const bool japanese_label=japanese&&(regional_label||panel_label->japanese_font);
+            const bool japanese_description=japanese&&(regional_description||panel_description->japanese_font);
+            panel_label->player.set_text("text_N02",japanese_label?record.japanese->label:record.label,26,26,
+                {.02734375f,.796875f,.796875f,.5f},FlashTextAlignment::left,japanese_label?panel_label->japanese_font:std::nullopt);
             // 147750..147794 sets the text and dimensions without a tint;
             // retain the CF text service's white default and inline colors.
-            panel_description->player.set_text("text_02",interaction.active()->description,26,26);
-            // The authored off-panel hotspot expands tw_013's description.
-            panel_description->player.pointer(455.f,5.f,false);
+            panel_description->player.set_text("text_02",japanese_description?record.japanese->description:record.description,26,26,
+                {1,1,1,1},FlashTextAlignment::left,japanese_description?panel_description->japanese_font:std::nullopt);
         }
+          // The authored off-panel hotspot expands tw_013's description.
+          if(new_selection)panel_description->player.pointer(455.f,5.f,false);
+          panel_language=language;
           panel_view=interaction.view();
           panel_revision=interaction.revision();
     }
@@ -131,7 +157,7 @@ struct SessionView::Impl {
             command_language=app_config().command_language;
             auto vocabulary=context.vocabulary();
             std::shared_ptr<const SpeechRecognizer> engine;
-            if(command_language==CommandLanguage::japanese){
+            if(command_language==CommandLanguage::japanese&&!context.authored_japanese()){
                 try{
                     if(!japanese_commands)japanese_commands.emplace(assets);
                     if(const auto* pair=japanese_commands->find(context.installed_paths())){
@@ -263,9 +289,13 @@ struct SessionView::Impl {
             sync_title_menu();
             sync_movie_skip(SDL_GetTicks());
             if(movie_skip->take_skip(SDL_GetTicks()))session->skip_fullscreen_movie(session->fullscreen_movie_generation());
-            if(settings){
-                settings->update();
-                if(settings->closed()){session->finish_settings();settings.reset();pad=ScriptPad{};room_started=SDL_GetTicks();room_ticks=0;std::cout<<"In-game Settings closed; gameplay resumed\n";}
+            if(settings)settings->update();
+            const bool resume=settings&&settings->closed();
+            if(!settings||resume)session->voice_language(app_config().voice_language);
+            session->text_language(app_config().text_language);
+            if(resume){
+                session->finish_settings();settings.reset();pad=ScriptPad{};room_started=SDL_GetTicks();room_ticks=0;
+                std::cout<<"In-game Settings closed; gameplay resumed\n";
             }
             // Treat long loading/suspend time as a paused clock. Keep game
             // updates sequential, with at most eight ticks of catch-up debt.
@@ -280,8 +310,6 @@ struct SessionView::Impl {
                     if(session->control_panel().active()&&session->control_panel().type()==5&&!silent){microphone.prepare();microphone.update();}
                     session->control_panel().microphone_sample(microphone.meter_sample());
                     const bool was_paused=session->pause().active();
-                    session->voice_language(app_config().voice_language);
-                    session->text_language(app_config().text_language);
                     const auto input=pad.sample_state();session->buttons(input.buttons,input.pause);session->microphone_sample(microphone.meter_sample());session->advance();
                     sync_title_menu();
                     sync_movie_skip(SDL_GetTicks());

@@ -46,9 +46,9 @@ void Movies::close_audio_channel(int channel){
         stream.audio=-1;
     }
 }
-void Movies::start(unsigned index,const std::string& name,bool loop){
+void Movies::start(unsigned index,const std::string& name,bool loop,VoiceLanguage language){
     auto& s=streams_.at(index);if(s.state || (index && s.owned))return;
-    s.name=name;s.loop=loop;s.state=1;s.paused=false;s.owned=true;s.decoded=0;s.loop_frames=0;s.section=0;
+    s.name=name;s.language=language;s.loop=loop;s.state=1;s.paused=false;s.owned=true;s.decoded=0;s.loop_frames=0;s.section=0;
     if(index==0){
         scaled_frame_=0;pending_skip_generation_=0;player_skipped_=false;
         fullscreen_generation_=fullscreen_identity();
@@ -85,7 +85,13 @@ int Movies::property(unsigned index,int selector)const{
 Bindings Movies::bindings(){
     Bindings out;
     out.emplace(movie_skip_result_opcode,Binding{0,1,[this](const Invocation&){return Reply{false,std::exchange(player_skipped_,false)?1.f:0.f};}});
-    out.emplace(808,Binding{1,0,[this](const Invocation& c){start(0,movie_name(c,0),false);return Reply{false,0.f};}});
+    out.emplace(movie_countdown_wait_opcode,Binding{0,1,[this](const Invocation& c){
+        auto& count=c.state->integers[c.operands[0]];
+        if(count==0||!streams_[0].state)return Reply{};
+        if(count!=-1)--count;
+        return Reply{true,{}};
+    }});
+    out.emplace(808,Binding{1,0,[this](const Invocation& c){start(0,movie_name(c,0),false,c.voice_language.value_or(voice_language_));return Reply{false,0.f};}});
     out.emplace(809,Binding{0,0,[this](const Invocation&){stop(0);return Reply{false,0.f};}});
     for(unsigned op:{810u,811u})out.emplace(op,Binding{0,0,[this,op](const Invocation&){auto& s=streams_[0];s.paused=op==811;if(s.paused)pending_skip_generation_=0;if(s.playback)s.playback->pause(paused_||s.paused);return Reply{false,0.f};}});
     out.emplace(812,Binding{0,0,[this](const Invocation&){return Reply{false,streams_[0].state==5?float(streams_[0].decoded):0.f};}});
@@ -94,7 +100,7 @@ Bindings Movies::bindings(){
     out.emplace(815,Binding{0,0,[this](const Invocation&){return Reply{false,float(streams_[0].state)};}});
     out.emplace(816,Binding{1,0,[this](const Invocation& c){return Reply{false,float(property(0,integer(c.arguments[0])))};}});
     out.emplace(817,Binding{0,0,[this](const Invocation&){return Reply{false,float(handle(0))};}});
-    out.emplace(818,Binding{3,0,[this](const Invocation& c){const int slot=integer(c.arguments[0]);if(slot>=0 && slot<16)start(unsigned(slot)+1,movie_name(c,2),integer(c.arguments[1])!=1);return Reply{false,0.f};}});
+    out.emplace(818,Binding{3,0,[this](const Invocation& c){const int slot=integer(c.arguments[0]);if(slot>=0 && slot<16)start(unsigned(slot)+1,movie_name(c,2),integer(c.arguments[1])!=1,c.voice_language.value_or(voice_language_));return Reply{false,0.f};}});
     out.emplace(819,Binding{1,0,[this](const Invocation& c){const int slot=integer(c.arguments[0]);if(slot<16)for(unsigned i=slot<0?1:unsigned(slot)+1;i<(slot<0?17:unsigned(slot)+2);++i)stop(i);return Reply{false,0.f};}});
     for(unsigned op:{820u,821u})out.emplace(op,Binding{1,0,[this,op](const Invocation& c){const int slot=integer(c.arguments[0]);if(slot>=0 && slot<16){auto& s=streams_[slot+1];s.paused=op==821;if(s.playback)s.playback->pause(paused_||s.paused);}return Reply{false,0.f};}});
     out.emplace(822,Binding{2,0,[this](const Invocation& c){const int slot=integer(c.arguments[0]),mode=integer(c.arguments[1]);bool wait=false;
@@ -117,13 +123,13 @@ void Movies::advance(){
             if(!s.loop&&!s.skipping){
                 if(reserve_audio_)s.audio=reserve_audio_();else for(int candidate=0;candidate<4;++candidate){bool used=false;for(const auto& other:streams_)used|=other.audio==candidate;if(!used){s.audio=candidate;break;}}
             }
-            try{s.playback=std::make_unique<MoviePlayback>(assets_,s.name,s.skipping,0,false,silent_||s.skipping,s.audio>=0,scripted_movie_gain,voice_language_);}
+            try{s.playback=std::make_unique<MoviePlayback>(assets_,s.name,s.skipping,0,false,silent_||s.skipping,s.audio>=0,scripted_movie_gain,s.language);}
             catch(...){stop(index);throw;}
             s.playback->pause(paused_||s.paused);s.state=5;s.frames=s.playback->timeline_frames();
             const auto& image=s.playback->image();const auto channels=s.playback->audio_channels();s.properties={int(image.width),int(image.height),int(s.frames),30,channels?48000:0,int(channels)};
             if(!channels && s.audio>=0){if(release_audio_)release_audio_(s.audio);s.audio=-1;}
         }else if(s.playback && !s.playback->advance()){
-            if(s.loop){s.loop_frames+=s.frames;s.playback=std::make_unique<MoviePlayback>(assets_,s.name,false,0,false,silent_,false);s.playback->pause(paused_||s.paused);}
+            if(s.loop){s.loop_frames+=s.frames;s.playback=std::make_unique<MoviePlayback>(assets_,s.name,false,0,false,silent_,false,scripted_movie_gain,s.language);s.playback->pause(paused_||s.paused);}
             else {complete(index);continue;}
         }
         if(index==0&&s.playback){

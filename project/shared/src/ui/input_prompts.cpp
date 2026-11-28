@@ -9,6 +9,19 @@ namespace {
 constexpr unsigned cell=40,columns=24,prompt_y=160;
 constexpr float letter_scale=14.f/34.f;
 constexpr float letter_width=letter_scale*1.35f;
+std::optional<unsigned> prompt_glyph(const FlashFont& font,unsigned code){
+    if(font.wide_ascii&&code<128)code=wide_menu_code(code);
+    auto found=std::find(font.characters.begin(),font.characters.end(),code);
+    if(found==font.characters.end())
+        found=std::find(font.characters.begin(),font.characters.end(),font.wide_ascii?wide_menu_code('?'):unsigned('?'));
+    if(found==font.characters.end())return {};
+    return unsigned(found-font.characters.begin());
+}
+bool tutorial_continue(const FlashMovie& movie,math::Vector4 bounds){
+    return bounds.x==-80&&bounds.y==-16&&bounds.z==80&&bounds.w==16&&
+        movie.texts.contains(5)&&movie.texts.at(5).variable=="text_tu0"&&
+        movie.textures.contains(6)&&movie.textures.at(6).width==160&&movie.textures.at(6).height==32;
+}
 void quad(FlashDraw& draw,const AssetImage& atlas,float x,float y,float w,float h,float u,float v,float uw,float vh){
     const int first=int(draw.vertices.size());
     draw.vertices.insert(draw.vertices.end(),{{x,y,u/atlas.width,v/atlas.height,{1,1,1,1}},{x+w,y,(u+uw)/atlas.width,v/atlas.height,{1,1,1,1}},{x+w,y+h,(u+uw)/atlas.width,(v+vh)/atlas.height,{1,1,1,1}},{x,y+h,u/atlas.width,(v+vh)/atlas.height,{1,1,1,1}}});
@@ -17,18 +30,17 @@ void quad(FlashDraw& draw,const AssetImage& atlas,float x,float y,float w,float 
 FlashDraw title_prompt(const FlashMovie& movie){
     const auto id=*movie.input_prompt_font;const auto& font=movie.fonts.at(id);const auto& atlas=movie.textures.at(id);
     const std::string key="any";
-    float width=0;for(unsigned char c:key){const auto i=std::find(font.characters.begin(),font.characters.end(),c);width+=c==' '?6.f:i==font.characters.end()?10.f:font.advances.at(i-font.characters.begin())*48*letter_width;}
+    const auto advance=[&](std::optional<unsigned> glyph){return glyph?font.advances.at(*glyph)*48*letter_width:6.f;};
+    float width=0;for(unsigned char c:key)width+=advance(prompt_glyph(font,c));
     const float middle=width+12,total=154+middle,scale=std::min(1.f,216/total),left=-total*.5f;
     FlashDraw draw;draw.textured=true;draw.texture=id;
     // Preserve the authored "press" and "button" pixels; replace only START.
     quad(draw,atlas,left,-24,74,48,0,prompt_y,74,48);
     float x=left+80-6;
     for(unsigned char c:key){
-        if(c==' '){x+=6;continue;}
-        auto it=std::find(font.characters.begin(),font.characters.end(),c);if(it==font.characters.end())it=std::find(font.characters.begin(),font.characters.end(),unsigned('?'));
-        const auto i=unsigned(it-font.characters.begin());
-        quad(draw,atlas,x,-16,cell,cell,float(i%columns*cell),float(i/columns*cell),cell,cell);
-        x+=font.advances.at(i)*48*letter_width;
+        const auto index=prompt_glyph(font,c);
+        if(index)quad(draw,atlas,x,-16,cell,cell,float(*index%columns*cell),float(*index/columns*cell),cell,cell);
+        x+=advance(index);
     }
     quad(draw,atlas,left+74+middle,-24,80,48,136,prompt_y,80,48);
     for(auto& v:draw.vertices){v.x*=scale;v.y*=scale;}
@@ -37,36 +49,32 @@ FlashDraw title_prompt(const FlashMovie& movie){
 FlashDraw prompt_label(const FlashMovie& movie,unsigned id,math::Vector4 bounds,bool right_aligned,const std::string& label){
     const auto& font=movie.fonts.at(id);const auto& atlas=movie.textures.at(id);
     constexpr float size=24;
-    std::vector<unsigned> characters;
+    struct Letter {unsigned code;std::optional<unsigned> glyph;float advance;};
+    std::vector<Letter> characters;
+    float width=0;
     for(std::size_t i=0;i<label.size();++i){
         unsigned code=static_cast<unsigned char>(label[i]);
         if(font.wide_ascii&&code>=128&&i+1<label.size())code=(code<<8)|static_cast<unsigned char>(label[++i]);
-        characters.push_back(code);
+        const auto glyph=code==' '?std::nullopt:prompt_glyph(font,code);
+        const auto advance=glyph?font.advances.at(*glyph)*size:size*.25f;
+        characters.push_back({code,glyph,advance});
+        width+=advance;
     }
-    const auto glyph=[&](unsigned c){
-        if(font.wide_ascii&&c<128)c=wide_menu_code(c);
-        auto i=std::find(font.characters.begin(),font.characters.end(),c);
-        if(i==font.characters.end())i=std::find(font.characters.begin(),font.characters.end(),font.wide_ascii?0x8148u:unsigned('?'));
-        return unsigned(i-font.characters.begin());
-    };
-    const auto advance=[&](unsigned c){
-        if(c==' ')return size*.25f;
-        return font.advances.at(glyph(c))*size;
-    };
-    float width=0;for(unsigned c:characters)width+=advance(c);
-    width+=size-advance(characters.back());
+    FlashDraw draw;draw.textured=true;draw.texture=id;
+    if(characters.empty())return draw;
+    if(characters.back().glyph)width+=size-characters.back().advance;
     const float scale=std::min(1.f,(bounds.z-bounds.x)/width),height=size*scale;
     float x=right_aligned?bounds.z-width*scale:(bounds.x+bounds.z-width*scale)*.5f;const float y=(bounds.y+bounds.w-height)*.5f;
-    FlashDraw draw;draw.textured=true;draw.texture=id;bool key=false;
-    for(unsigned c:characters){
-        if(c==' '){x+=advance(c)*scale;continue;}
+    bool key=false;
+    for(const auto& [c,glyph,advance]:characters){
         if(c=='[')key=true;
-        const auto index=glyph(c);
-        quad(draw,atlas,x,y,height,height,float(index%font.columns)*font.u_step*atlas.width,float(index/font.columns)*font.v_step*atlas.height,font.u_step*atlas.width-1,font.v_step*atlas.height);
-        const math::Vector4 color=key?math::Vector4{244.f/255,131.f/255,231.f/255,254.f/255}:math::Vector4{0,230.f/255,200.f/255,254.f/255};
-        for(auto v=draw.vertices.end()-4;v!=draw.vertices.end();++v)v->color=color;
+        if(glyph){
+            quad(draw,atlas,x,y,height,height,float(*glyph%font.columns)*font.u_step*atlas.width,float(*glyph/font.columns)*font.v_step*atlas.height,font.u_step*atlas.width-1,font.v_step*atlas.height);
+            const math::Vector4 color=key?math::Vector4{244.f/255,131.f/255,231.f/255,254.f/255}:math::Vector4{0,230.f/255,200.f/255,254.f/255};
+            for(auto v=draw.vertices.end()-4;v!=draw.vertices.end();++v)v->color=color;
+        }
         if(c==']')key=false;
-        x+=advance(c)*scale;
+        x+=advance*scale;
     }
     return draw;
 }
@@ -74,11 +82,10 @@ FlashDraw continue_prompt(const FlashMovie& movie,unsigned id,math::Vector4 boun
     const auto binding=input_prompt(InputAction::confirm);
     return prompt_label(movie,id,bounds,right_aligned,binding=="Unbound"?"set Confirm in Controls":"press ["+binding+"]");
 }
-void copy_prompt_font(FlashMovie& movie,const FlashMovie& source){
+unsigned copy_font(FlashMovie& movie,const FlashMovie& source,unsigned font){
     if(movie.textures.empty())throw std::runtime_error("Prompt movie has no texture atlas");
-    const auto font=source.texts.at(5).font;
     const auto id=movie.textures.rbegin()->first+1;
-    movie.fonts.emplace(id,source.fonts.at(font));movie.textures.emplace(id,source.textures.at(font));movie.input_prompt_font=id;
+    movie.fonts.emplace(id,source.fonts.at(font));movie.textures.emplace(id,source.textures.at(font));return id;
 }
 }
 FlashDraw movie_skip_prompt(const FlashMovie& source,math::Vector4 bounds){
@@ -87,9 +94,22 @@ FlashDraw movie_skip_prompt(const FlashMovie& source,math::Vector4 bounds){
 }
 void prepare_continue_prompt(FlashMovie& movie,const FlashMovie& source){
     if(movie.input_prompt_font)return;
-    const auto slash=movie.name.find_last_of("/\\");if(std::string_view(movie.name).substr(slash==std::string::npos?0:slash+1)!="display2.cf")return;
-    if(!movie.textures.contains(62)||movie.textures.at(62).width!=352||movie.textures.at(62).height!=32)return;
-    copy_prompt_font(movie,source);
+    const auto slash=movie.name.find_last_of("/\\");
+    const auto name=std::string_view(movie.name).substr(slash==std::string::npos?0:slash+1);
+    if(name!="display2.cf"||!movie.textures.contains(62)||movie.textures.at(62).width!=352||movie.textures.at(62).height!=32)return;
+    movie.input_prompt_font=copy_font(movie,source,source.texts.at(5).font);
+}
+void prepare_tutorial_message_fonts(FlashMovie& movie,const FlashMovie& other_region,bool japanese){
+    const bool message=movie.name=="msg.cf";
+    if(message){
+        const auto shape=movie.shapes.find(7);
+        if(shape==movie.shapes.end()||!tutorial_continue(movie,shape->second.bounds))return;
+    }
+    const auto text=movie.name=="word.cf"?7u:5u;
+    const auto original=movie.texts.at(text).font;
+    const auto alternate=copy_font(movie,other_region,other_region.texts.at(text).font);
+    movie.tutorial_message_fonts=japanese?std::array{alternate,original}:std::array{original,alternate};
+    if(message)movie.input_prompt_font=movie.tutorial_message_fonts->front();
 }
 void prepare_navigation_prompt(FlashMovie& movie,const FlashMovie& source){
     if(movie.input_prompt_font)return;
@@ -97,7 +117,7 @@ void prepare_navigation_prompt(FlashMovie& movie,const FlashMovie& source){
     const auto shape=movie.shapes.find(2);if(shape==movie.shapes.end())return;
     const auto b=shape->second.bounds;if(b.x!=-312||b.y!=-16||b.z!=312||b.w!=16)return;
     if(!movie.textures.contains(1)||movie.textures.at(1).width!=624||movie.textures.at(1).height!=32)return;
-    copy_prompt_font(movie,source);
+    movie.input_prompt_font=copy_font(movie,source,source.texts.at(5).font);
 }
 void prepare_title_prompt(FlashMovie& movie,const FlashMovie& source){
     if(movie.input_prompt_font)return;
@@ -136,7 +156,8 @@ std::optional<FlashDraw> input_prompt_shape(const FlashMovie& movie,unsigned sha
     if(name!="tit_load.cf"&&name!="inputinfo.cf"&&name!="display2.cf"&&name!="msg.cf")return {};
     const auto found=movie.shapes.find(shape);if(found==movie.shapes.end())return {};
     const auto bounds=found->second.bounds;
-    if(name=="msg.cf"&&shape==7&&bounds.x==-80&&bounds.y==-16&&bounds.z==80&&bounds.w==16&&movie.texts.contains(5)&&movie.texts.at(5).variable=="text_tu0"&&movie.textures.contains(6)&&movie.textures.at(6).width==160&&movie.textures.at(6).height==32)return continue_prompt(movie,movie.texts.at(5).font,bounds,true);
+    if(name=="msg.cf"&&shape==7&&tutorial_continue(movie,bounds))
+        return continue_prompt(movie,movie.input_prompt_font.value_or(movie.texts.at(5).font),bounds,true);
     if(name=="tit_load.cf"&&shape==15&&bounds.x==-108&&bounds.y==-24&&bounds.z==108&&bounds.w==24&&movie.input_prompt_font){
         if(movie.japanese_title)if(const auto localized=movie.japanese_title_art.find(14);localized!=movie.japanese_title_art.end()){
             FlashDraw draw;draw.textured=true;draw.texture=localized->second;

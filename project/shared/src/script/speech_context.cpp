@@ -5,7 +5,7 @@
 namespace lifeline::script {
 void SpeechContext::language(const std::string& member){
     const auto bytes=resources_.find_raw(member).bytes;
-    if(model_){OriginalSpeechData validate(*bytes,*model_);}
+    if(model_&&!authored_japanese_){OriginalSpeechData validate(*bytes,*model_);}
     else {
         if(bytes->size()<0xe0||(*bytes)[0]!=3||(*bytes)[1]!=16||(*bytes)[2]||(*bytes)[3])throw std::runtime_error("Invalid acoustic language resource");
         const auto size=std::uint32_t((*bytes)[4])|std::uint32_t((*bytes)[5])<<8|std::uint32_t((*bytes)[6])<<16|std::uint32_t((*bytes)[7])<<24;
@@ -20,12 +20,23 @@ void SpeechContext::select(const std::string& context,const std::string& words){
     const auto& files=resources_.find_files(words);
     if(files.size()!=1 || files[0].conversion!="speech-vocabulary-v1" || !files[0].bytes)throw std::runtime_error("Speech context needs installed vocabulary");
     SpeechVocabulary validate(*files[0].bytes);
-    if(acoustics_){OriginalSpeechData validate_model(*acoustics_,*model);}
+    constexpr std::string_view japanese_model="Jpn.JPN.models.mike.1600.2.full.v2.0.0";
+    const bool japanese=model->size()>8+japanese_model.size() &&
+        std::equal(japanese_model.begin(),japanese_model.end(),model->begin()+8) && (*model)[8+japanese_model.size()]==0;
+    if(japanese){
+        if(!japanese_acoustics_)japanese_acoustics_=std::make_shared<const Bytes>(resources_.asset_directory().read(japanese_command_acoustics));
+        const OriginalSpeechData checked(*japanese_acoustics_,*model);
+        if(checked.word_count()!=validate.words().size())throw std::runtime_error("Japanese context and vocabulary do not match");
+    }else if(acoustics_){OriginalSpeechData validate_model(*acoustics_,*model);}
     model_=model;vocabulary_=files[0].bytes;name_=context;
+    authored_japanese_=japanese;
     installed_paths_[0]=source.path;installed_paths_[1]=files[0].path;++revision_;
 }
 void SpeechContext::grammar(const std::string& member){
-    const auto& source=resources_.find_raw(member);
+    const auto& files=resources_.find_files(member);
+    if(files.size()!=1 || !files[0].bytes || (files[0].conversion!="raw" && files[0].conversion!="speech-grammar-utf8-v1"))
+        throw std::runtime_error("Speech context needs an installed grammar: "+member);
+    const auto& source=files.front();
     grammar_.emplace(*source.bytes);installed_paths_[2]=source.path;++revision_;
 }
 Bindings SpeechContext::bindings(){

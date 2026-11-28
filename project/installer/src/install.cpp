@@ -13,9 +13,17 @@ namespace {
 bool japanese_asset(const Json &record) {
     const auto conversion = record.value("conversion", "");
     return conversion == japanese_voice_conversion || conversion == japanese_catalog_conversion ||
-           conversion == japanese_movie_conversion ||
+           conversion == japanese_bank_catalog_conversion || conversion == japanese_call_catalog_conversion ||
+           conversion == dialogue_map_conversion ||
+           conversion == japanese_branch_catalog_conversion ||
+           conversion == japanese_movie_conversion || conversion == japanese_movie_timing_conversion ||
+           conversion == japanese_cinematic_conversion ||
+           conversion == japanese_stream_conversion ||
            conversion == japanese_title_font_conversion || conversion == japanese_title_movie_conversion ||
-           conversion == japanese_inventory_conversion ||
+           conversion == japanese_inventory_conversion || conversion == japanese_analysis_conversion ||
+           conversion == japanese_map_conversion || conversion == japanese_scene_conversion ||
+           conversion == japanese_scene_resource_conversion ||
+           conversion == japanese_sequence_conversion ||
            japanese_command_asset(record);
 }
 
@@ -276,9 +284,10 @@ void movie_process(const fs::path &iso, const fs::path &movies,
     report.update(L"Prepared movie: " + wide(name), progress);
 }
 
-void install_japanese_title_movie(const fs::path &iso, const fs::path &data, const InstalledFiles &previous,
-                                  InstalledFiles &installed, FileTransaction &transaction, const Report &report) {
-    const std::string prefix = "media/movies/japanese/ts00";
+void install_japanese_cinematic(const JapaneseCinematic &movie, const fs::path &iso, const fs::path &data,
+                               const InstalledFiles &previous, InstalledFiles &installed,
+                               FileTransaction &transaction, const Report &report) {
+    const std::string prefix = std::string("media/movies/japanese/") + movie.name;
     constexpr const char *extensions[]{".mp4", ".txt", ".json", ".aperture"};
     bool reuse = true;
     for (const auto *extension : extensions) {
@@ -289,23 +298,23 @@ void install_japanese_title_movie(const fs::path &iso, const fs::path &data, con
             reuse = false;
             continue;
         }
-        require(old != previous.end() && old->second.value("conversion", "") == japanese_title_movie_conversion &&
+        require(old != previous.end() && old->second.value("conversion", "") == movie.conversion &&
                     fs::is_regular_file(path) && file_sha256(path) == old->second.at("sha256").get<std::string>(),
-                "A modified or unowned title movie file would be overwritten: " + name);
-        reuse &= old->second.value("source_sha256", "") == japanese_title_movie_hash;
+                "A modified or unowned Japanese cinematic file would be overwritten: " + name);
+        reuse &= old->second.value("source_sha256", "") == movie.hash;
     }
     if (!reuse) {
         for (const auto *extension : extensions) transaction.protect(safe_path(data, prefix + extension));
-        movie_process(fs::absolute(iso), data / L"media/movies/japanese", "ts00", japanese_title_movie_archive, "",
+        movie_process(fs::absolute(iso), data / L"media/movies/japanese", movie.name, movie.archive, "",
                       report, 80, true);
     }
     for (const auto *extension : extensions) {
         const auto name = prefix + extension;
         const auto path = safe_path(data, name);
-        require(fs::is_regular_file(path) && fs::file_size(path) > 0, "Incomplete Japanese title movie");
+        require(fs::is_regular_file(path) && fs::file_size(path) > 0, "Incomplete Japanese cinematic: " + name);
         installed[name] = reuse ? previous.at(name) :
-            Json{{"path", name}, {"archive", japanese_title_movie_archive}, {"member", "ts00.is"},
-                 {"conversion", japanese_title_movie_conversion}, {"source_sha256", japanese_title_movie_hash},
+            Json{{"path", name}, {"archive", movie.archive}, {"member", std::string(movie.name)+".is"},
+                 {"conversion", movie.conversion}, {"source_sha256", movie.hash},
                  {"bytes", fs::file_size(path)}, {"sha256", file_sha256(path)}};
     }
 }
@@ -415,8 +424,6 @@ Json verify_installation(const fs::path &data, const Report &report) {
     std::uint64_t total = 0;
     std::set<std::wstring> paths;
     InstalledFiles files;
-    std::set<std::string> base_voices, japanese_voices;
-    bool has_catalog = false;
     unsigned japanese_movies = 0;
     unsigned count = 0;
     for (const auto &record : manifest.at("assets")) {
@@ -430,35 +437,13 @@ Json verify_installation(const fs::path &data, const Report &report) {
         total += fs::file_size(path);
         files.emplace(name, record);
         const auto conversion = record.value("conversion", "");
-        if (conversion == "voice-wav-v1") base_voices.insert(name);
-        if (conversion == japanese_voice_conversion) japanese_voices.insert(name);
         if (conversion == japanese_movie_conversion) ++japanese_movies;
-        if (conversion == japanese_catalog_conversion) {
-            require(name == japanese_catalog, "Unexpected Japanese voice catalog path");
-            has_catalog = true;
-        }
         ++count;
     }
-    std::set<std::string> mapped;
-    if (has_catalog) {
-        std::ifstream catalog(safe_path(data, japanese_catalog), std::ios::binary);
-        std::string line;
-        require(bool(std::getline(catalog, line)) && line == japanese_header, "Invalid Japanese voice catalog");
-        while (std::getline(catalog, line)) {
-            const auto tab = line.find('\t');
-            require(tab != std::string::npos, "Invalid Japanese voice catalog row");
-            const auto from = line.substr(0, tab), to = line.substr(tab + 1);
-            require(base_voices.contains(from) && mapped.insert(from).second &&
-                    (base_voices.contains(to) || japanese_voices.contains(to)),
-                    "Japanese voice catalog refers to an unowned or invalid recording");
-        }
-        require(catalog.eof() && !mapped.empty(), "Empty or unreadable Japanese voice catalog");
-    }
-    require(has_catalog || japanese_voices.empty(), "Missing Japanese voice catalog");
-    return Json{{"assets", count}, {"bytes", total}, {"japanese_voice_cues", mapped.size()},
-                {"japanese_voice_files", japanese_voices.size()},
-                {"japanese_movie_soundtracks", japanese_movies},
-                {"japanese_command_contexts", verify_japanese_commands(data, files)}};
+    auto result=verify_japanese_voice_catalogs(data,files);
+    result.update(Json{{"assets",count},{"bytes",total},{"japanese_movie_soundtracks",japanese_movies},
+                       {"japanese_command_contexts",verify_japanese_commands(data,files)}});
+    return result;
 }
 Json perform_install(const InstallOptions &options, const Report &report) {
     auto started = std::chrono::steady_clock::now();
@@ -776,16 +761,8 @@ Json perform_install(const InstallOptions &options, const Report &report) {
                 }
                 if (conversion == "map-bitmap-v1" || conversion == "pause-bitmap-v1") {
                     require(names.size() == 2, "Indexed map has no palette");
-                    const auto &indices = member(names[0]);
-                    const auto &palette = member(names[1]);
-                    require(palette.size() == 1024, "Invalid map palette");
-                    Bytes rgba;
-                    rgba.reserve(indices.size() * 4);
-                    for (auto index : indices) {
-                        unsigned entry = (index & ~24u) | ((index & 8u) << 1) | ((index & 16u) >> 1);
-                        append(rgba, slice(palette, entry * 4, 4));
-                    }
-                    save(record, convert_member("rgba-bitmap-v1", rgba, record));
+                    save(record, indexed_map_bitmap(member(names[0]), member(names[1]),
+                                                    record.at("width"), record.at("height")));
                     continue;
                 }
                 save(record, convert_member(conversion, member(names.front()), record));
@@ -860,12 +837,16 @@ Json perform_install(const InstallOptions &options, const Report &report) {
         if (japanese_disc) {
             const auto save_language_file = [&](Json record, const Bytes &output) { save(std::move(record), output, false); };
             report.update(L"Install Japanese gameplay dialogue", 79);
-            install_japanese_dialogue(*japanese_disc, installed, save_language_file, report);
+            install_japanese_dialogue(*japanese_disc, data, installed, save_language_file, report);
+            install_japanese_scenes(*japanese_disc, installed, save_language_file, report);
+            install_japanese_sequences(*japanese_disc, data, installed, save_language_file, report);
             report.update(L"Install Japanese cinematic audio", 80);
             install_japanese_movie_audio(*japanese_disc, installed, save_language_file, report);
-            report.update(L"Install the Japanese title menu and trailer", 80);
-            install_japanese_title_movie(options.japanese_iso, data, previous, installed, transaction, report);
+            install_japanese_streams(*japanese_disc, installed, save_language_file, report);
+            for (const auto &movie : japanese_cinematics)
+                install_japanese_cinematic(movie, options.japanese_iso, data, previous, installed, transaction, report);
             install_japanese_inventory(*japanese_disc,save_language_file);
+            install_japanese_analysis(*japanese_disc,save_language_file);
             report.update(L"Install compatible Japanese microphone commands", 81);
             install_japanese_commands(*japanese_disc, data, installed, save_language_file, report);
             japanese_source = japanese_disc->identity();

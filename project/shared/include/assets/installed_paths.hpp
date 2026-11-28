@@ -4,6 +4,10 @@
 
 namespace lifeline::installed {
 inline std::string program(std::string_view name){return "script/programs/"+std::string(name);}
+inline std::string japanese_program(std::string_view name){return "script/scps/"+std::string(name);}
+inline std::string japanese_sequences(std::string_view name,bool source_japanese=false){
+    return std::string("script/voice-sequences/")+(source_japanese?"scps/":"")+std::string(name)+".bin";
+}
 inline std::string movie(std::string_view name,std::string_view extension){return "media/movies/"+std::string(name)+std::string(extension);}
 inline constexpr const char* konami_logo="ui/sequences/presentation/KOA_logo.cf";
 inline constexpr const char* sony_logo="ui/sequences/presentation/complogo.cf";

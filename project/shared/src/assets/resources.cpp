@@ -1,9 +1,13 @@
 #include "assets/resources.hpp"
 #include <sstream>
+#include <charconv>
+#include <set>
+#include <tuple>
 #include <execution>
 
 namespace lifeline {
 namespace {
+constexpr auto japanese_recording_catalog="media/audio/voices/japanese-banks.tsv";
 template<class Members>
 auto find_archive_member(const Members& members,const std::string& requested){
     auto found=members.find(requested);
@@ -36,31 +40,160 @@ std::string Resources::key(std::string name){
     return name;
 }
 Resources::Resources(const AssetDirectory& assets):assets_(assets),cache_(assets){
-    const auto bytes=assets.read("resources.tsv");std::istringstream input(std::string(bytes.begin(),bytes.end()));std::string line;
+    read_catalog("resources.tsv",groups_);
+    if(!assets_.file_exists("script/scps/scenes.tsv"))return;
+    read_catalog("script/scps/resources.tsv",japanese_groups_);
+    const auto bytes=assets_.read("script/scps/scenes.tsv");
+    std::istringstream input(std::string(bytes.begin(),bytes.end()));
+    std::string line;
+    if(!std::getline(input,line)||line!="LIFELINE_JAPANESE_SCENES\t1")
+        throw std::runtime_error("Invalid Japanese scene dispatch catalog");
+    while(std::getline(input,line)){
+        std::istringstream row(line);
+        std::string id;
+        JapaneseScene scene;
+        if(!std::getline(row,id,'\t')||!std::getline(row,scene.archive,'\t')||
+           !std::getline(row,scene.program,'\t')||!std::getline(row,scene.events,'\t')||!row.eof())
+            throw std::runtime_error("Invalid Japanese scene dispatch row");
+        int number=0;
+        const auto parsed=std::from_chars(id.data(),id.data()+id.size(),number);
+        scene.archive=key(std::move(scene.archive));
+        const auto archive=japanese_groups_.find(scene.archive);
+        if(parsed.ec!=std::errc{}||parsed.ptr!=id.data()+id.size()||number<0||
+           archive==japanese_groups_.end()||!archive->second.members.contains(scene.program)||
+           !archive->second.members.contains(scene.events))
+            throw std::runtime_error("Invalid original Japanese scene pair");
+        // These three assets use earlier script encodings. Keep their
+        // resources available for inspection outside the retail scene loader.
+        if(number==6||number==7||number==1003)continue;
+        if(!japanese_scenes_.emplace(number,scene).second)
+            throw std::runtime_error("Duplicate original Japanese scene pair");
+    }
+    if(japanese_scenes_.empty())throw std::runtime_error("Empty Japanese scene dispatch catalog");
+}
+void Resources::read_catalog(const std::string& path,std::map<std::string,Group>& groups){
+    const auto bytes=assets_.read(path);std::istringstream input(std::string(bytes.begin(),bytes.end()));std::string line;
     if(!std::getline(input,line) || line!="LIFELINE_RESOURCE_CATALOG\t1")throw std::runtime_error("Unsupported installed resource catalog");
+    std::map<std::string,std::set<std::string>> inherited;
     while(std::getline(input,line)){
         std::vector<std::string> fields;std::istringstream row(line);std::string field;while(std::getline(row,field,'\t'))fields.push_back(field);
-        if(fields.size()==3 && fields[0]=="archive"){
+        if((fields.size()==3 || fields.size()==4) && fields[0]=="archive"){
             if(fields[2]!="0" && fields[2]!="1")throw std::runtime_error("Invalid resource completeness marker");
-            Group group;group.complete=fields[2]=="1";
-            if(!groups_.emplace(key(fields[1]),std::move(group)).second)throw std::runtime_error("Duplicate resource group");
+            const auto archive=key(fields[1]);
+            Group group;
+            if(fields.size()==4){
+                const auto base=groups_.find(archive);
+                if(&groups==&groups_||fields[3]!="base"||base==groups_.end())
+                    throw std::runtime_error("Invalid regional resource parent");
+                group=base->second;
+                inherited.try_emplace(archive);
+            }
+            group.complete=fields[2]=="1";
+            if(!groups.emplace(archive,std::move(group)).second)throw std::runtime_error("Duplicate resource group");
         }else if(fields.size()==5 && fields[0]=="file"){
-            auto found=groups_.find(key(fields[1]));if(found==groups_.end())throw std::runtime_error("Resource file precedes its group");
+            auto found=groups.find(key(fields[1]));if(found==groups.end())throw std::runtime_error("Resource file precedes its group");
             if(fields[2].empty() || fields[3].empty())throw std::runtime_error("Invalid resource member");
             // Validate the installed path with the same boundary used by reads.
-            assets_.resolve(fields[4]);found->second.members[fields[2]].push_back({fields[3],fields[4],{}});
+            assets_.resolve(fields[4]);
+            auto& files=found->second.members[fields[2]];
+            const auto parent=inherited.find(found->first);
+            if(parent!=inherited.end()&&parent->second.insert(fields[2]).second)files.clear();
+            files.push_back({fields[3],fields[4],{}});
         }else throw std::runtime_error("Invalid installed resource catalog row");
     }
 }
-const ResourceFile& Resources::installed_raw(const std::string& archive,const std::string& member) const {
-    const auto group=groups_.find(key(archive));
-    if(group==groups_.end())throw std::runtime_error("Resource is not installed: "+archive);
+const ResourceFile& Resources::installed_raw(const std::string& archive,const std::string& member,bool original_japanese) const {
+    const auto name=key(archive);
+    const auto& catalog=original_japanese&&!active_japanese_groups_.contains(name)?japanese_groups_:groups_;
+    const auto group=catalog.find(name);
+    if(group==catalog.end())throw std::runtime_error("Resource is not installed: "+archive);
     const auto found=find_archive_member(group->second.members,member);
     if(found==group->second.members.end())throw std::runtime_error("Installed resource member not found: "+member);
     if(found->second.size()!=1 || found->second.front().conversion!="raw")throw std::runtime_error("Resource needs a typed conversion reader: "+member);
     return found->second.front();
 }
-Bytes Resources::read_raw(const std::string& archive,const std::string& member) const {const auto& file=installed_raw(archive,member);return file.bytes?*file.bytes:assets_.read(file.path);}
+Bytes Resources::read_raw(const std::string& archive,const std::string& member,bool original_japanese) const {const auto& file=installed_raw(archive,member,original_japanese);return file.bytes?*file.bytes:assets_.read(file.path);}
+const std::vector<ResourceFile>* Resources::regional_files(const std::string& archive,const std::string& member,bool japanese) const {
+    const auto name=key(archive);
+    const auto& catalog=japanese==active_japanese_groups_.contains(name)?groups_:japanese_groups_;
+    const auto group=catalog.find(name);
+    if(group==catalog.end())return nullptr;
+    const auto found=find_archive_member(group->second.members,member);
+    return found==group->second.members.end()?nullptr:&found->second;
+}
+const ResourceFile* Resources::regional_raw(const std::string& archive,const std::string& member,bool japanese) const {
+    const auto* files=regional_files(archive,member,japanese);
+    if(!files||files->size()!=1||files->front().conversion!="raw")return nullptr;
+    return &files->front();
+}
+void Resources::load_japanese_recordings(){
+    if(!japanese_recordings_){
+        const auto bytes=assets_.read(japanese_recording_catalog);
+        std::istringstream input(std::string(bytes.begin(),bytes.end()));
+        std::string line;
+        if(!std::getline(input,line)||line!="LIFELINE_JAPANESE_VOICE_BANKS\t1")
+            throw std::runtime_error("Invalid original Japanese voice bank index");
+        std::map<VoiceKey,std::string> alternate;
+        while(std::getline(input,line)){
+            std::istringstream row(line);
+            std::string archive,member,id,path;
+            if(!std::getline(row,archive,'\t')||!std::getline(row,member,'\t')||
+               !std::getline(row,id,'\t')||!std::getline(row,path,'\t')||!row.eof())
+                throw std::runtime_error("Invalid original Japanese voice bank row");
+            archive=key(archive);
+            unsigned cue=0;
+            const auto parsed=std::from_chars(id.data(),id.data()+id.size(),cue);
+            if(!archive.starts_with("teru/v/")||!member.ends_with(".sv")||parsed.ec!=std::errc{}||
+               parsed.ptr!=id.data()+id.size()||cue>65535||!path.starts_with("media/audio/voices/")||
+               !path.ends_with(".wav")||!alternate.emplace(VoiceKey{archive,member,cue},path).second)
+                throw std::runtime_error("Invalid original Japanese voice cue");
+        }
+        if(alternate.empty())throw std::runtime_error("Empty original Japanese voice bank index");
+        for(const auto& [identity,path]:alternate){
+            const auto& [archive,member,cue]=identity;
+            auto& group=japanese_groups_[archive];group.complete=true;
+            group.members[member].push_back({"voice-wav-v1:"+std::to_string(cue),path,{}});
+        }
+        japanese_recordings_=std::move(alternate);
+    }
+}
+bool Resources::has_japanese_recordings()const{
+    return japanese_recordings_.has_value()||assets_.file_exists(japanese_recording_catalog);
+}
+const std::string* Resources::japanese_recording_path(const std::string& archive,const std::string& member,unsigned cue){
+    if(archive.empty())return nullptr;
+    load_japanese_recordings();
+    const auto found=japanese_recordings_->find({archive,member,cue});
+    return found==japanese_recordings_->end()?nullptr:&found->second;
+}
+std::shared_ptr<const Bytes> Resources::japanese_recording(const std::string& archive,const std::string& member,unsigned cue){
+    const auto* path=japanese_recording_path(archive,member,cue);
+    return path?cache_.read(*path):nullptr;
+}
+const Resources::JapaneseScene* Resources::japanese_scene(int id)const{
+    const auto scene=japanese_scenes_.find(id);
+    return scene==japanese_scenes_.end()?nullptr:&scene->second;
+}
+void Resources::japanese_scene_resources(bool enabled){
+    if(enabled==japanese_scene_resources_)return;
+    if(enabled){
+        load_japanese_recordings();
+        for(auto& [name,regional]:japanese_groups_){
+            auto& current=groups_[name];
+            // Permanent resources retain their existing lease. Scene
+            // archives are loaded after the new allocation checkpoint.
+            if(current.loaded)continue;
+            active_japanese_groups_.insert(name);
+            std::swap(current,regional);
+        }
+    }else{
+        for(const auto& name:active_japanese_groups_)
+            if(groups_.at(name).loaded)throw std::logic_error("Regional scene archive still loaded: "+name);
+        for(const auto& name:active_japanese_groups_)std::swap(groups_.at(name),japanese_groups_.at(name));
+        active_japanese_groups_.clear();
+    }
+    japanese_scene_resources_=enabled;
+}
 unsigned Resources::load(const std::string& archive){
     const auto name=key(archive);const auto it=groups_.find(name);
     if(it==groups_.end())throw std::runtime_error("Resource is not installed: "+name);
@@ -133,20 +266,22 @@ const std::vector<ResourceFile>& Resources::find_files(const std::string& member
     if(!result)throw std::runtime_error("Resource member is not loaded: "+member);
     return *result;
 }
-const std::vector<ResourceFile>* Resources::find_loaded_files(const std::string& member) const {
+const std::vector<ResourceFile>* Resources::find_loaded_files(const std::string& member,std::string* archive) const {
     const std::vector<ResourceFile>* result=nullptr;
     for(const auto& [name,group]:groups_)if(group.loaded){
         const auto found=find_archive_member(group.members,member);if(found==group.members.end())continue;
         if(result)throw std::runtime_error("Ambiguous loaded resource member: "+member);
+        if(archive)*archive=name;
         result=&found->second;
     }
     return result;
 }
-const std::vector<ResourceFile>* Resources::first_loaded_files(const std::string& member) const {
+const std::vector<ResourceFile>* Resources::first_loaded_files(const std::string& member,std::string* archive) const {
     const Group* first=nullptr;const std::vector<ResourceFile>* result=nullptr;
     for(const auto& [name,group]:groups_)if(group.loaded && (!first || group.lookup_slot<first->lookup_slot)){
         const auto found=find_archive_member(group.members,member);if(found==group.members.end())continue;
         first=&group;result=&found->second;
+        if(archive)*archive=name;
     }
     return result;
 }

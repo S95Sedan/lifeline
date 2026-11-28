@@ -13,6 +13,7 @@ public:
               std::optional<std::uint64_t> frames,bool repeat,float gain,bool silent=false);
     ~PcmStream() override;
     void advance() override;
+    void enable_output() override;
     void pause(bool) override;
     void fade(unsigned ticks) override;
     bool active()const override;

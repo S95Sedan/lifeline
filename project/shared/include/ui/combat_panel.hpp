@@ -15,6 +15,7 @@ private:
     std::function<int(int)> quantity_;
     Notify notify_;
     std::array<std::unique_ptr<Panel>,7> panels_;
+    std::optional<unsigned> japanese_target_font_;
     bool active_=false,shown_=true,closing_=false;
     int slide_=-1,toggle_=-1;
     bool hide_=false;

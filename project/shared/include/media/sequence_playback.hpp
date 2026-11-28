@@ -8,6 +8,7 @@ public:
     SequencePlayback(const AssetDirectory&,const std::string&,bool silent=false);
     ~SequencePlayback() override;
     void advance() override;
+    void enable_output() override;
     void pause(bool) override;
     void fade(unsigned ticks) override;
     bool active()const override;

@@ -37,6 +37,8 @@ namespace lifeline {
 class GameSession {
     script::Storage storage_;
     AssetDirectory assets_;
+    std::filesystem::path user_directory_;
+    VoiceLanguage voice_language_=VoiceLanguage::english;
     Resources resources_;
     std::shared_ptr<script::Program> program_;
     script::Objects objects_;
@@ -78,6 +80,8 @@ class GameSession {
     // Original constructor clears the four CF pointers; reset loads them.
     bool microphone_assets_=false;
     bool script_flow_=false,title_requested_=false;
+    bool authored_japanese_scene_=false;
+    bool regional_scene_available_=false;
     // The title script creates its animated environment before starting the
     // black reveal. Keep that pre-roll hidden, then leave the authored title
     // animation alone for the rest of the session.
@@ -96,6 +100,7 @@ class GameSession {
     bool scene_resource_checkpoint_=false;
     std::deque<CommandGrammar::Parsed> pending_battle_speech_;
     void begin_scene_resources();
+    const Resources::JapaneseScene* prepare_scene_edition(int scene);
     script::Bindings create_bindings();
     static bool movement_trace_enabled();
     void trace_movement(std::string_view stage,const script::Invocation* call=nullptr)const;
@@ -103,7 +108,7 @@ class GameSession {
     void release_save_return_location(){restoring_save_location_=false;save_return_location_.reset();}
 public:
     enum class Entry { cell, tutorial, story, after_movie, load, save, title };
-    explicit GameSession(const AssetDirectory&,bool silent=false,Entry entry=Entry::cell,const std::filesystem::path& user_directory={},std::optional<std::uint32_t> script_seed={},std::unique_ptr<SceneRenderer> renderer={});
+    explicit GameSession(const AssetDirectory&,bool silent=false,Entry entry=Entry::cell,const std::filesystem::path& user_directory={},std::optional<std::uint32_t> script_seed={},std::unique_ptr<SceneRenderer> renderer={},VoiceLanguage initial_language=VoiceLanguage::english);
     void microphone_sample(std::int16_t sample){live_effects_.microphone(sample,(input_.buttons()&0x2000)!=0);}
     void microphone_state(int value){speech_.device_state(value);}
     void enter_cell();
@@ -112,16 +117,15 @@ public:
     bool fullscreen_movie_visible()const{return movies_.fullscreen_visible();}
     bool fullscreen_movie_skippable()const{return movies_.fullscreen_skippable();}
     unsigned fullscreen_movie_frame()const{return movies_.fullscreen_frame();}
-    void voice_language(VoiceLanguage language){
-        voice_.language(language);
-        movies_.voice_language(language);
-    }
+    void voice_language(VoiceLanguage);
+    VoiceLanguage voice_language()const{return voice_language_;}
     void text_language(TextLanguage language){
         interface_.japanese_title(language==TextLanguage::japanese);
         inventory_panel_.text_language(language);
         keyword_panel_.text_language(language);
         control_panel_.text_language(language);
         navigator_.text_language(language);
+        combat_targets_.text_language(language);
     }
     bool skip_fullscreen_movie(std::uint64_t generation){return movies_.request_skip_fullscreen(generation);}
     const Pause& pause()const{return pause_;}

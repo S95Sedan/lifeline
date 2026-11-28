@@ -1,5 +1,6 @@
 #include "ui/interaction.hpp"
 #include "rendering/renderer.hpp"
+#include <algorithm>
 #include <sstream>
 #include <charconv>
 #include <cmath>
@@ -28,8 +29,30 @@ Interaction::Interaction(std::span<const unsigned char> table){
         r.label=unescape(fields[13]);r.description=unescape(fields[14]);records_.push_back(std::move(r));
     }
 }
-void Interaction::load(std::span<const unsigned char> table){
-    Interaction replacement(table);dismiss();records_=std::move(replacement.records_);++revision_;
+void Interaction::load(std::span<const unsigned char> table,std::span<const unsigned char> japanese){
+    Interaction replacement(table);
+    if(!japanese.empty()){
+        const Interaction translated(japanese);
+        for(auto& record:replacement.records_){
+            const auto find_text=[&](bool same_conditions)->const Record*{
+                const Record* match=nullptr;
+                for(const auto& candidate:translated.records_){
+                    if(candidate.point!=record.point||candidate.fields[0]!=record.fields[0]||
+                        !std::equal(candidate.fields.begin()+5,candidate.fields.end(),record.fields.begin()+5))continue;
+                    if(same_conditions&&candidate.fields!=record.fields)continue;
+                    if(match&&(match->label!=candidate.label||match->description!=candidate.description))return nullptr;
+                    match=&candidate;
+                }
+                return match;
+            };
+            const auto* match=find_text(true);
+            // Some original objects changed their discovery predicates between
+            // discs. The same group, location and action identify the label.
+            if(!match)match=find_text(false);
+            if(match)record.japanese=Text{match->label,match->description};
+        }
+    }
+    dismiss();records_=std::move(replacement.records_);++revision_;
 }
 const Interaction::Record* Interaction::available(int group,script::FlagBank& flags)const{
     const auto records=eligible(group,flags);return records.empty()?nullptr:records.front();

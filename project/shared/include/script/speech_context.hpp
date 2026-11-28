@@ -10,6 +10,8 @@ namespace lifeline::script {
 class SpeechContext {
     Resources& resources_;
     std::shared_ptr<const Bytes> model_,vocabulary_,acoustics_;
+    std::shared_ptr<const Bytes> japanese_acoustics_;
+    bool authored_japanese_=false;
     std::optional<CommandGrammar> grammar_;
     std::string name_;
     JapaneseCommandCatalog::BaseKey installed_paths_;
@@ -22,7 +24,8 @@ public:
     void select(const std::string& context,const std::string& words);
     void language(const std::string& member);
     void on_language_reset(std::function<void()> callback){language_reset_=std::move(callback);}
-    const Bytes* acoustics()const{return acoustics_.get();}
+    const Bytes* acoustics()const{return authored_japanese_?japanese_acoustics_.get():acoustics_.get();}
+    bool authored_japanese()const{return authored_japanese_;}
     void grammar(const std::string& member);
     Bindings bindings();
     unsigned revision()const{return revision_;}

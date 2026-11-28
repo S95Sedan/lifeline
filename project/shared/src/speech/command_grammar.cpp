@@ -13,6 +13,14 @@ CommandGrammar::CommandGrammar(std::span<const std::uint8_t> bytes){
         if(p>bytes.size() || bytes.size()-p<4)throw std::runtime_error("Truncated command grammar");
         return std::uint32_t(bytes[p]) | std::uint32_t(bytes[p+1])<<8 | std::uint32_t(bytes[p+2])<<16 | std::uint32_t(bytes[p+3])<<24;
     };
+    std::span<const std::uint8_t> utf8;
+    const bool converted=word(0)==0x5047564c; // LVGP followed by source extent.
+    if(converted){
+        const auto size=word(4);
+        if(size>bytes.size()-8)throw std::runtime_error("Truncated regional command grammar");
+        utf8=bytes.subspan(8+size);
+        bytes=bytes.subspan(8,size);
+    }
     if(word(0)!=0x20504756 || word(4)!=0x30302e32)throw std::runtime_error("Unsupported command grammar");
     const auto count=word(8),bid=word(12);
     if(!count || count>1024 || bid>bytes.size() || bid<16+std::size_t(count)*16 || word(bid)!=0x20444942 || word(bid+4)!=0x30302e31)throw std::runtime_error("Invalid command binding table");
@@ -25,17 +33,31 @@ CommandGrammar::CommandGrammar(std::span<const std::uint8_t> bytes){
     const auto next=std::uint64_t(bid)+word(bid+12);
     if(next+16>bytes.size() || word(unsigned(next))!=0x5f444942 || word(unsigned(next)+4)!=0x204f5349)throw std::runtime_error("Invalid isolated command table");
     read_rules(unsigned(next),isolated_);
+    std::size_t utf8_offset=0;
+    const auto utf8_phrase=[&](){
+        if(utf8.size()-utf8_offset<4)throw std::runtime_error("Truncated regional command phrase");
+        const auto* p=utf8.data()+utf8_offset;
+        const auto size=std::uint32_t(p[0])|std::uint32_t(p[1])<<8|std::uint32_t(p[2])<<16|std::uint32_t(p[3])<<24;
+        utf8_offset+=4;
+        if(size>utf8.size()-utf8_offset)throw std::runtime_error("Invalid regional command phrase");
+        const auto text=std::string(utf8.begin()+utf8_offset,utf8.begin()+utf8_offset+size);
+        utf8_offset+=size;
+        return text;
+    };
     for(unsigned i=0;i<count;++i){const auto p=16+i*16,flags=word(p),name=word(p+8);const auto category=std::int16_t(flags&65535);
         if(category<0 || category>=8 || name<16+count*16 || name>=bid)throw std::runtime_error("Invalid grammar phrase record");
         const auto extent=(word(p+4)&65535)*8u;
+        auto text=converted?utf8_phrase():std::string{};
         // Room grammars retain zero-length reserved rows before the sorted
         // phrase records. Keep their slots so midpoint-search ordering stays
         // intact, but do not read the following phrase as their text/key.
         if(!extent){phrases_.push_back({"",category,std::bit_cast<std::int16_t>(std::uint16_t(flags>>16)),0});continue;}
         if(!extent || std::uint64_t(name)+extent>bid)throw std::runtime_error("Invalid grammar phrase extent");
         const auto end=std::find(bytes.begin()+name,bytes.begin()+name+extent,0);
-        phrases_.push_back({folded(std::string(bytes.begin()+name,end)),category,std::bit_cast<std::int16_t>(std::uint16_t(flags>>16)),std::uint64_t(word(name))|(std::uint64_t(word(name+4))<<32)});
+        if(!converted)text.assign(bytes.begin()+name,end);
+        phrases_.push_back({folded(std::move(text)),category,std::bit_cast<std::int16_t>(std::uint16_t(flags>>16)),std::uint64_t(word(name))|(std::uint64_t(word(name+4))<<32)});
     }
+    if(utf8_offset!=utf8.size())throw std::runtime_error("Trailing regional command phrases");
     std::map<unsigned,std::uint16_t> semantics;
     for(unsigned i=0;i<entries;++i){const auto p=std::size_t(bid)+16+i*24;semantics[word(p)>>16]=std::uint16_t(word(p+16));}
     for(unsigned i=0;i<count;++i){const auto p=16+i*16,flags=word(p),name=word(p+8);
@@ -45,7 +67,7 @@ CommandGrammar::CommandGrammar(std::span<const std::uint8_t> bytes){
         for(unsigned j=0;j<count;++j){const auto next=word(16+j*16+8);if(next>name && next<limit)limit=next;}
         const auto end=std::find(bytes.begin()+name,bytes.begin()+limit,0);
         const auto binding=semantics.find(flags>>16);if(binding==semantics.end())continue;
-        const auto phrase=folded(std::string(bytes.begin()+name,end));
+        const auto phrase=converted?phrases_[i].text:folded(std::string(bytes.begin()+name,end));
         if(phrase.empty())continue;
         const auto [at,inserted]=commands_.emplace(phrase,binding->second);
         if(!inserted && at->second!=binding->second){

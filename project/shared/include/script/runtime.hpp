@@ -6,6 +6,8 @@
 #include <optional>
 #include <array>
 
+namespace lifeline { enum class VoiceLanguage; }
+
 namespace lifeline::script {
 class FlagBank {
     std::shared_ptr<std::map<std::uint32_t,bool>> values_=std::make_shared<std::map<std::uint32_t,bool>>();
@@ -32,7 +34,7 @@ struct State {
     std::shared_ptr<std::map<std::uint32_t,std::uint32_t>> arrays=std::make_shared<std::map<std::uint32_t,std::uint32_t>>();
     bool data_contains(const Program& program,std::uint32_t word,unsigned count=1)const{
         const auto end=std::uint64_t(word)+count;
-        if(end<=program.size())return true;
+        if(end<=program.data_size())return true;
         auto it=arrays->upper_bound(word);if(it==arrays->begin())return false;--it;
         return word>=it->first && end<=std::uint64_t(it->first)+it->second;
     }
@@ -45,6 +47,7 @@ struct Invocation {
     std::span<const float> arguments;
     std::span<const std::uint32_t> operands;
     State* state=nullptr;
+    std::optional<VoiceLanguage> voice_language={};
 };
 struct Reply {bool waiting=false;std::optional<float> value;};
 struct Binding {
@@ -62,6 +65,10 @@ class Runtime {
     std::shared_ptr<const Program> program_;
     State& state_;
     const Bindings& bindings_;
+    const std::map<std::uint32_t,std::uint32_t>* voice_continuations_;
+    const bool* japanese_voice_;
+    std::optional<VoiceLanguage> sequence_language_;
+    const std::optional<VoiceLanguage>* recording_language_;
     std::uint32_t pc_;
     Result result_=Result::running;
     bool interrupted_=false;
@@ -84,7 +91,10 @@ class Runtime {
     void release_arrays(std::vector<std::uint32_t>&);
     Result step();
 public:
-    Runtime(std::shared_ptr<const Program>,State&,const Bindings&,std::uint32_t entry);
+    Runtime(std::shared_ptr<const Program>,State&,const Bindings&,std::uint32_t entry,
+            const std::map<std::uint32_t,std::uint32_t>* voice_continuations=nullptr,const bool* japanese_voice=nullptr,
+            std::optional<VoiceLanguage> sequence_language={},
+            const std::optional<VoiceLanguage>* recording_language=nullptr);
     Runtime(const Runtime&)=delete;
     Runtime& operator=(const Runtime&)=delete;
     ~Runtime();
@@ -101,5 +111,6 @@ public:
     bool title_menu_select(unsigned selection,bool activity);
     std::uint32_t address() const {return pc_;}
     Result result() const {return result_;}
+    std::optional<VoiceLanguage> sequence_language()const{return sequence_language_;}
 };
 }

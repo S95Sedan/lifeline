@@ -1,4 +1,5 @@
 #include "script/interface.hpp"
+#include "assets/installed_paths.hpp"
 #include "ui/title_layout.hpp"
 #include "ui/input_prompts.hpp"
 #include "ui/menu_text.hpp"
@@ -8,8 +9,16 @@
 
 namespace lifeline::script {
 namespace {
-std::uint32_t address(const Invocation& call,float value){
-    if(!std::isfinite(value) || value<0 || std::floor(value)!=value || double(value)>=call.program.size())throw std::runtime_error("Invalid interface string address");
+constexpr auto tutorial_program="entry_1000.cb";
+constexpr auto tutorial_message_movie="ui/scenes/tutorial/msg.cf";
+const char* tutorial_text_field(std::string_view movie){
+    if(movie=="msg.cf")return "text_tu0";
+    if(movie=="word.cf")return "text_w";
+    if(movie=="nw_002.cf")return "text_N02";
+    return nullptr;
+}
+std::uint32_t address(const Program& program,float value){
+    if(!std::isfinite(value) || value<0 || std::floor(value)!=value || double(value)>=program.size())throw std::runtime_error("Invalid interface string address");
     return std::uint32_t(value);
 }
 std::string text(const Invocation& c,float value){
@@ -28,6 +37,129 @@ std::string storage_message(const Invocation& c,const Interface::Instance& insta
         return std::string(empty_save_message);
     return content;
 }
+std::string_view caption_prefix(std::string_view text,std::size_t bytes){
+    if(bytes>=text.size())return text;
+    // A partial line can be followed by another buffer in the same caption.
+    // Keep Shift-JIS characters and CF style directives whole across the join.
+    std::size_t end=0;
+    while(end<bytes){
+        const auto ch=static_cast<unsigned char>(text[end]);
+        std::size_t width=1;
+        if((ch>=0x81&&ch<=0x9f)||(ch>=0xe0&&ch<=0xfc))width=2;
+        else if(ch=='@'){
+            const auto directive=text.substr(end);
+            width=directive.starts_with("@c")?10:directive.starts_with("@ph")||directive.starts_with("@pv")?5:4;
+        }
+        if(width>bytes-end)break;
+        end+=width;
+    }
+    return text.substr(0,end);
+}
+}
+Interface::TutorialText& Interface::tutorial_text(ScriptDialect dialect){
+    if(!tutorial_messages_){
+        const Program english(tutorial_program,resources_.asset_directory().read(installed::program(tutorial_program)));
+        std::optional<Program> japanese;
+        if(resources_.japanese_scene(1000))
+            japanese.emplace(tutorial_program,resources_.read_raw("teru/cs/cs1000.a",tutorial_program,true),ScriptDialect::japanese);
+        TutorialText catalog;
+        // The two table walkers use the same lesson IDs, including the battle
+        // exercises. Only the table and string addresses differ between discs.
+        unsigned en=0x5f9e8/4,ja=0x59c28/4;
+        for(unsigned row=0;row<74;++row,en+=2,ja+=2){
+            const float id=std::bit_cast<float>(english.word(en));
+            const auto en_address=address(english,std::bit_cast<float>(english.word(en+1)));
+            TutorialMessage message{{english.string(en_address),{}},id==100};
+            catalog.sources[0].emplace(en_address*4,row);
+            if(japanese){
+                if(id!=std::bit_cast<float>(japanese->word(ja)))throw std::runtime_error("Regional tutorial message IDs differ");
+                const auto ja_address=address(*japanese,std::bit_cast<float>(japanese->word(ja+1)));
+                message.original[1]=japanese->string(ja_address);
+                catalog.sources[1].emplace(ja_address*4,row);
+            }
+            catalog.messages.push_back(std::move(message));
+        }
+        if(std::bit_cast<float>(english.word(en))!=-1||(japanese&&std::bit_cast<float>(japanese->word(ja))!=-1))
+            throw std::runtime_error("Unexpected regional tutorial message table length");
+        if(japanese){
+            // Both lesson workers set text_N02 when they reveal the wine.
+            constexpr unsigned english_wine=0x6b28c,japanese_wine=0x65284;
+            const auto row=unsigned(catalog.messages.size());
+            catalog.sources[0].emplace(english_wine,row);
+            catalog.sources[1].emplace(japanese_wine,row);
+            catalog.messages.push_back({{english.string(english_wine/4),japanese->string(japanese_wine/4)},false});
+        }
+        tutorial_messages_=std::move(catalog);
+    }
+    auto& catalog=*tutorial_messages_;
+    if(catalog.dialect!=dialect){catalog.fragments.clear();catalog.dialect=dialect;}
+    return catalog;
+}
+void Interface::observe_tutorial_write(const Invocation& c,unsigned destination,std::optional<unsigned> source,unsigned count){
+    if(c.program.name()!=tutorial_program)return;
+    auto& catalog=tutorial_text(c.program.dialect());
+    const bool japanese=catalog.dialect==ScriptDialect::japanese;
+    std::vector<TutorialFragment> copied;
+    if(source){
+        const auto& authored=catalog.sources[japanese];
+        if(const auto line=authored.find(*source);line!=authored.end()){
+            const auto length=unsigned(catalog.messages[line->second].original[japanese].size());
+            copied.push_back({destination,std::min(length,count),line->second});
+        }else{
+            for(const auto& fragment:catalog.fragments){
+                if(fragment.address<*source||fragment.address-*source>=count)continue;
+                const auto offset=fragment.address-*source;
+                copied.push_back({destination+offset,std::min(fragment.length,count-offset),fragment.lesson});
+            }
+        }
+    }
+    // The tutorial copies growing text prefixes into scratch buffers and can
+    // concatenate several buffers. Follow their source IDs without changing
+    // the script's reveal length, input waits, or timing.
+    std::erase_if(catalog.fragments,[&](const auto& fragment){
+        return fragment.address<destination+count&&destination<fragment.address+fragment.length;
+    });
+    catalog.fragments.insert(catalog.fragments.end(),copied.begin(),copied.end());
+}
+void Interface::set_text(const Invocation& c,Instance& instance,const std::string& field,unsigned byte_address,std::string content){
+    const auto* tutorial_field=tutorial_text_field(instance.movie.name);
+    if(!tutorial_field||field!=tutorial_field||c.program.name()!=tutorial_program){
+        instance.player.text_content(field,storage_message(c,instance,field,std::move(content)));
+        return;
+    }
+    auto& catalog=tutorial_text(c.program.dialect());
+    const bool japanese=catalog.dialect==ScriptDialect::japanese;
+    std::vector<TutorialFragment> parts;
+    const auto& authored=catalog.sources[japanese];
+    if(const auto line=authored.find(byte_address);line!=authored.end())
+        parts.push_back({byte_address,unsigned(content.size()),line->second});
+    else{
+        for(const auto& fragment:catalog.fragments)
+            if(fragment.address>=byte_address&&fragment.address-byte_address<content.size())parts.push_back(fragment);
+        std::sort(parts.begin(),parts.end(),[](const auto& a,const auto& b){return a.address<b.address;});
+    }
+    auto& localized=instance.tutorial_caption.emplace();
+    std::size_t cursor=0;
+    for(const auto& part:parts){
+        const auto offset=part.address-byte_address;
+        const auto& line=catalog.messages[part.lesson];
+        const auto& original=line.original[japanese];
+        const auto length=std::min<std::size_t>(part.length,content.size()-offset);
+        if(offset<cursor||!length||length>original.size()||content.compare(offset,length,original,0,length)!=0)continue;
+        for(unsigned locale=0;locale<localized.size();++locale){
+            auto& caption=localized[locale];
+            caption.append(content,cursor,offset-cursor);
+            std::string_view target=line.original[locale];
+            // The SLUS table left this one notice in Japanese.
+            if(locale==0&&line.repeated_failure)target="@ph28You seem to have made several mistakes.";
+            if(locale==0&&target=="\x81\x40")target=" ";
+            if(target.empty())target=original;
+            caption.append(caption_prefix(target,target.size()*length/original.size()));
+        }
+        cursor=offset+length;
+    }
+    for(auto& caption:localized)caption.append(content,cursor);
+    instance.player.text_content(field,localized[japanese_title_]);
 }
 Interface::Instance* Interface::get(float value){
     if(!std::isfinite(value) || value<0 || value>=slots_.size() || std::floor(value)!=value)throw std::runtime_error("Invalid interface slot");
@@ -78,6 +210,7 @@ Bindings Interface::bindings(){
     // 108bd0 reboots the Flash allocation pools, not the story or resources.
     result.emplace(999,Binding{0,0,[this](const Invocation&){
         for(auto& slot:slots_)slot.reset();++generation_;
+        if(tutorial_messages_)tutorial_messages_->fragments.clear();
         if(reboot_)reboot_();return Reply{false,0.f};
     }});
     result.emplace(117,Binding{0,1,[this](const Invocation& c){
@@ -99,7 +232,7 @@ Bindings Interface::bindings(){
         instance->player.looping(std::trunc(c.arguments[1])==1.f);return Reply{false,1.f};
     }});
     result.emplace(982,Binding{1,0,[this](const Invocation& c){
-        const auto name=c.program.string(address(c,c.arguments[0]));
+        const auto name=c.program.string(address(c.program,c.arguments[0]));
         for(unsigned i=0;i<slots_.size();++i)if(!slots_[i]){
             // 1588d0 calls 1c6e50, which returns the first matching archive
             // slot. Shared/room CF names can coexist with different contents.
@@ -114,8 +247,17 @@ Bindings Interface::bindings(){
                 prepare_japanese_title_art(instance->movie,resources_.asset_directory());
                 instance->movie.japanese_title=japanese_title_;
             }
-            if(name=="display2.cf")prepare_continue_prompt(instance->movie,FlashMovie(resources_.read_raw("/archive/teru/a/1000.a","msg.cf"),"msg.cf"));
-            if(name=="inputinfo.cf")prepare_navigation_prompt(instance->movie,FlashMovie(resources_.read_raw("/archive/teru/a/1000.a","msg.cf"),"msg.cf"));
+            if(name=="display2.cf"||name=="inputinfo.cf"){
+                const FlashMovie font(resources_.asset_directory().read(tutorial_message_movie),"msg.cf");
+                if(name=="inputinfo.cf")prepare_navigation_prompt(instance->movie,font);
+                else prepare_continue_prompt(instance->movie,font);
+            }
+            if(tutorial_text_field(name)&&c.program.name()==tutorial_program&&resources_.japanese_scene(1000)){
+                const bool japanese=c.program.dialect()==ScriptDialect::japanese;
+                const FlashMovie alternate(japanese?resources_.asset_directory().read("ui/scenes/tutorial/"+name):
+                    resources_.read_raw("teru/a/1000.a",name,true),name);
+                prepare_tutorial_message_fonts(instance->movie,alternate,japanese);
+            }
             if(has_japanese_menu(name)&&Font::installed(resources_.asset_directory())){
                 if(!menu_font_)menu_font_.emplace(resources_.asset_directory());
                 prepare_japanese_menu(instance->movie,*menu_font_);
@@ -194,7 +336,10 @@ Bindings Interface::bindings(){
     }});
     result.emplace(994,Binding{3,0,[this](const Invocation& c){
         auto* instance=get(c.arguments[0]);if(!instance)return Reply{false,0.f};
-        const auto field=text(c,c.arguments[1]);instance->player.text_content(field,storage_message(c,*instance,field,text(c,c.arguments[2])));return Reply{false,1.f};
+        const auto field=text(c,c.arguments[1]);
+        auto content=text(c,c.arguments[2]);
+        set_text(c,*instance,field,unsigned(c.arguments[2])*4,std::move(content));
+        return Reply{false,1.f};
     }});
     result.emplace(992,Binding{4,0,[this](const Invocation& c){
         auto* instance=get(c.arguments[0]);if(!instance)return Reply{false,0.f};
@@ -231,7 +376,7 @@ Bindings Interface::bindings(){
                     const char ch=char(bits>>((at%4)*8));if(!ch)break;content+=ch;
                 }
             }
-            instance->player.text_content(name,storage_message(c,*instance,name,std::move(content)));
+            set_text(c,*instance,name,unsigned(value),std::move(content));
         }else instance->player.text_property(name,selector,value);
         return Reply{false,1.f};
     }});
@@ -294,6 +439,7 @@ void Interface::japanese_title(bool value){
     for(auto& slot:slots_)if(slot){
         if(slot->movie.name=="tit_load.cf")slot->movie.japanese_title=value;
         if(slot->movie.japanese_menu_font)slot->movie.japanese_menu=value;
+        if(slot->tutorial_caption)slot->player.text_content(tutorial_text_field(slot->movie.name),(*slot->tutorial_caption)[value]);
     }
 }
 void Interface::advance(){

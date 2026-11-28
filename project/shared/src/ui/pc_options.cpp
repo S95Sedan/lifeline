@@ -13,7 +13,8 @@ constexpr float row_step=32;
 std::string upper(std::string value){for(auto& c:value)c=char(std::toupper(static_cast<unsigned char>(c)));return value;}
 }
 OptionsController::OptionsController(const OptionsAssets& a,MenuSettings& s,AppConfig graphics,SDL_DisplayID display_id,Layout layout,std::size_t japanese_voices,bool japanese_commands,const AssetDirectory* data)
-    :assets_(&a),settings_(&s),layout_(layout),graphics_(graphics),pending_graphics_(graphics),japanese_voices_(japanese_voices),japanese_commands_(japanese_commands),ui_(a.movies.at("op_title.cf")){
+    :assets_(&a),settings_(&s),layout_(layout),graphics_(graphics),pending_graphics_(graphics),japanese_voices_(japanese_voices),japanese_commands_(japanese_commands),
+     original_japanese_scenes_(data&&data->file_exists("script/scps/scenes.tsv")),ui_(a.movies.at("op_title.cf")){
     if(platform::profile().fullscreen_only)graphics_.mode=pending_graphics_.mode=WindowMode::fullscreen;
     body_font_=ui_.texts.begin()->second.font;
     for(const auto& [key,text]:ui_.texts)if(text.variable=="text_op1")body_font_=text.font;
@@ -33,14 +34,18 @@ void OptionsController::display(SDL_DisplayID id){
     std::sort(resolutions_.begin(),resolutions_.end());resolutions_.erase(std::unique(resolutions_.begin(),resolutions_.end()),resolutions_.end());
     borderless_resolutions_=borderless_render_resolutions(limit.first?std::min(output_resolution_.first,limit.first):output_resolution_.first,limit.second?std::min(output_resolution_.second,limit.second):output_resolution_.second,pending_graphics_.aspect_ratio);
     std::erase_if(borderless_resolutions_,[&](const auto& size){return !allowed(size);});
-    if(auto** modes=id?SDL_GetFullscreenDisplayModes(id,&count):nullptr){
+    const bool compositor_fullscreen=platform::profile().fullscreen_render_resolution;
+    if(compositor_fullscreen)fullscreen_resolutions_=borderless_resolutions_;
+    else if(auto** modes=id?SDL_GetFullscreenDisplayModes(id,&count):nullptr){
         for(int i=0;i<count;++i){const auto& mode=*modes[i];if(mode.pixel_density==1.f&&mode.w>=320&&mode.h>=320&&mode.w<=7680&&mode.h<=7680&&(!limit.first||(mode.w<=limit.first&&mode.h<=limit.second)))fullscreen_resolutions_.emplace_back(mode.w,mode.h);}
         SDL_free(modes);
     }
-    if(platform::profile().fullscreen_render_resolution)fullscreen_resolutions_=borderless_resolutions_;
     std::sort(fullscreen_resolutions_.begin(),fullscreen_resolutions_.end());
     fullscreen_resolutions_.erase(std::unique(fullscreen_resolutions_.begin(),fullscreen_resolutions_.end()),fullscreen_resolutions_.end());
-    if(pending_graphics_.mode==WindowMode::fullscreen)select_fullscreen_resolution();else select_window_resolution();
+    if(pending_graphics_.mode!=WindowMode::fullscreen)select_window_resolution();
+    // A transient compositor mode only limits the current drawable. Keep
+    // the user's internal resolution so it recovers when that drawable grows.
+    else if(!compositor_fullscreen)select_fullscreen_resolution();
     if(root_)refresh();
 }
 void OptionsController::select_window_resolution(){

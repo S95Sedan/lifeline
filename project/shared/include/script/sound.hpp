@@ -3,6 +3,7 @@
 #include "assets/resources.hpp"
 #include "media/sound_bank.hpp"
 #include "media/pcm_stream.hpp"
+#include "media/voice_language.hpp"
 #include <array>
 
 namespace lifeline::script {
@@ -23,6 +24,7 @@ class Sound {
     float reverb_depth_=0;
     std::array<bool,4> movie_channels_{};
     std::function<void(int)> close_movie_audio_;
+    VoiceLanguage voice_language_=VoiceLanguage::english;
     bool silent_;
     Bindings stream_bindings();
     int free_audio_handle(bool sequenced)const;
@@ -39,10 +41,12 @@ public:
     bool effects_active()const;
     bool effect_active(unsigned bank,unsigned group,unsigned program,unsigned key)const;
     Sound(const AssetDirectory& assets,Resources& resources,bool silent=false):assets_(assets),resources_(resources),silent_(silent){}
+    void voice_language(VoiceLanguage language){voice_language_=language;}
     Bindings bindings();
     void select(unsigned bank,const std::string& name);
     void unload(unsigned bank);
     void advance();
+    void enable_output();
     void pause(bool);
 };
 }

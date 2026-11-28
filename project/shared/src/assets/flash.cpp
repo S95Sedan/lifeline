@@ -180,6 +180,10 @@ FlashMovie::FlashMovie(std::span<const unsigned char> bytes,std::string label):n
             if(!width || !height || width>4096 || height>4096 || !font.columns || font.columns>256 ||
                 font.u_step<=0 || font.v_step<=0 || width%128 || height%128 || size!=96ULL+std::uint64_t(width)*height/2)
                 throw std::runtime_error("Unsupported CF font atlas");
+            // The CF stores UV steps against the GS power-of-two texture.
+            // The native upload uses the actual decoded dimensions.
+            font.u_step*=float(std::bit_ceil(unsigned(width)))/width;
+            font.v_step*=float(std::bit_ceil(unsigned(height)))/height;
             AssetImage image{name+" font",width,height,Bytes(std::size_t(width)*height*4)};
             for(std::size_t pixel=0;pixel<std::size_t(width)*height;++pixel) {
                 // Font upload 0x1e4fd8 uses a width/2, height/4 PSMCT32
@@ -478,10 +482,14 @@ std::vector<FlashDraw> FlashPlayer::compose() const {
             float x=text.bounds.x,y=text.bounds.y,width=style.width,height=style.height;
             float draw_width=width+float(style.horizontal_spacing);
             auto text_color=value->second.color;
-            const auto prompted=text.variable=="text_tu0"?std::optional(input_prompt_text(text.variable,value->second.value)):std::nullopt;
+            const bool instruction=text.variable=="text_tu0";
+            const bool tutorial=instruction||text.variable=="text_w"||text.variable=="text_N02";
+            const bool japanese_tutorial=tutorial&&std::any_of(style.value.begin(),style.value.end(),[](unsigned char c){return c>=0x80;});
+            const auto prompted=instruction&&!japanese_tutorial?std::optional(input_prompt_text(text.variable,style.value)):std::nullopt;
             const auto& original=prompted?*prompted:value->second.value;
             const auto translated=movie_->japanese_menu&&movie_->japanese_menu_font&&!style.font?japanese_menu_content(original):std::string{};
-            const auto font_id=translated.empty()?style.font.value_or(text.font):*movie_->japanese_menu_font;
+            const auto authored=tutorial&&movie_->tutorial_message_fonts?movie_->tutorial_message_fonts->at(japanese_tutorial):text.font;
+            const auto font_id=translated.empty()?style.font.value_or(authored):*movie_->japanese_menu_font;
             const auto& font=movie_->fonts.at(font_id);
             const auto& content=translated.empty()?original:translated;
             for(std::size_t position=0;position<content.size();) {

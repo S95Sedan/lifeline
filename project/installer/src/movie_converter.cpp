@@ -372,9 +372,12 @@ void convert(const fs::path &iso, const fs::path &output, const std::string &nam
              const std::string &member, DiscRegion region) {
     Disc disc(iso, region);
     auto source = disc.file(archive);
-    if (region == DiscRegion::japan)
-        require(name == "ts00" && archive == japanese_title_movie_archive && member.empty() &&
-                    sha256(source) == japanese_title_movie_hash, "Unsupported Japanese title movie revision");
+    if (region == DiscRegion::japan) {
+        const auto match = std::find_if(std::begin(japanese_cinematics), std::end(japanese_cinematics),
+                                        [&](const auto &movie) { return name == movie.name && archive == movie.archive; });
+        require(match != std::end(japanese_cinematics) && member.empty() && sha256(source) == match->hash,
+                "Unsupported Japanese cinematic revision: " + name);
+    }
     if (!member.empty()) {
         auto members = archive_members(source);
         require(members.contains(member), "Movie member is missing");
@@ -595,8 +598,8 @@ void lifeline::setup::convert_movie(const fs::path &iso, const fs::path &output,
 void lifeline::setup::install_japanese_movie_audio(Disc &disc, const InstalledFiles &base,
                                                  const SaveCommandAsset &save, const Report &report) {
     struct Movie { const char *name, *hash; unsigned frames; };
-    // These revisions have matching picture timing. The Japanese audio ends
-    // earlier in the audio-only tail, which playback pads to the base duration.
+    // These revisions have matching picture timing. Retain the Japanese
+    // timeline and sample extent while sharing the installed picture track.
     constexpr Movie movies[] = {
         {"hm_01", "9f4e86566ca425d787aaa1d50d7bc05a4ee13de1cb277fe671f2cc2c559fcc93", 1631},
         {"hm_15", "43c2a99ddb3d06caa33bfc2aa916e4b7a6066141b78e49163222d5a20cb950c6", 510},
@@ -620,7 +623,8 @@ void lifeline::setup::install_japanese_movie_audio(Disc &disc, const InstalledFi
                 "Unsupported Japanese movie revision: " + name);
         Bytes compressed;
         unsigned count = 0;
-        for (const auto &frame : pictures(source)) {
+        const auto timeline = pictures(source);
+        for (const auto &frame : timeline) {
             count += frame.parts.contains("VSF1") || frame.parts.contains("VSF2");
             if (const auto part = frame.parts.find("ASC1"); part != frame.parts.end())
                 append(compressed, part->second);
@@ -629,5 +633,9 @@ void lifeline::setup::install_japanese_movie_audio(Disc &disc, const InstalledFi
         save(Json{{"path", "media/movies/japanese/" + name + ".wav"}, {"archive", archive},
                   {"member", "ASC1"}, {"conversion", japanese_movie_conversion},
                   {"source_sha256", movie.hash}}, wave(audio_pcm(compressed), 2, 48000));
+        save(Json{{"path", "media/movies/japanese/" + name + ".timing"}, {"archive", archive},
+                  {"member", "AVF1"}, {"conversion", japanese_movie_timing_conversion},
+                  {"source_sha256", movie.hash}},
+             bytes("lifeline-movie-timing-1\n" + std::to_string(timeline.size()) + " " + std::to_string(count) + "\n"));
     }
 }

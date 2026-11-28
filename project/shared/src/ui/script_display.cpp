@@ -12,6 +12,44 @@ namespace lifeline {
 namespace {
 void check(bool value){if(!value)throw std::runtime_error(std::string("Script interface renderer: ")+SDL_GetError());}
 using Texture=std::unique_ptr<SDL_Texture,decltype(&SDL_DestroyTexture)>;
+
+bool tutorial_backdrop(const script::Interface::Instance& instance,const FlashDraw& draw){
+    if(instance.movie.name!="bg01.cf"||!draw.textured||draw.vertices.size()!=4)return false;
+    const auto& v=draw.vertices;
+    return v[0].x==0&&v[0].y==0&&v[1].x==640&&v[1].y==0&&
+           v[2].x==640&&v[2].y==448&&v[3].x==0&&v[3].y==448;
+}
+void render_tutorial_backdrop(SDL_Renderer* renderer,SDL_Texture* texture,const FlashDraw& draw){
+    WorldOverlayViewport viewport(renderer);
+    // Cover the last output pixel even when floating point rounds a screen
+    // edge just below its integer coordinate in the software rasterizer.
+    const float sides=viewport.x>0?(viewport.x+1)/viewport.scale:0;
+    const float ends=viewport.y>0?(viewport.y+1)/viewport.scale:0;
+    // Repeat the outside texels of the full-screen CF quad into the margins.
+    // Keep the original fold, logo and animated layer at their authored scale.
+    const std::array xs{-sides,0.f,640.f,640.f+sides};
+    const std::array ys{-ends,0.f,448.f,448.f+ends};
+    constexpr unsigned corners[2][2]{{0,1},{3,2}};
+    float width=0,height=0;
+    check(SDL_GetTextureSize(texture,&width,&height));
+    GeometryBatch geometry(renderer);
+    for(unsigned y=0;y<3;++y)for(unsigned x=0;x<3;++x){
+        if(xs[x]==xs[x+1]||ys[y]==ys[y+1])continue;
+        FlashDraw tile{true,draw.texture,{}, {0,1,2,0,2,3}};
+        for(const auto& corner:std::array<std::array<unsigned,2>,4>{{{0,0},{1,0},{1,1},{0,1}}}){
+            const auto cx=x+corner[0],cy=y+corner[1];
+            auto v=draw.vertices[corners[cy>=2][cx>=2]];
+            v.x=xs[cx];v.y=ys[cy];
+            if(x==0)v.u=corner[0]/width;
+            if(x==2)v.u=1.f-(1-corner[0])/width;
+            if(y==0)v.v=corner[1]/height;
+            if(y==2)v.v=1.f-(1-corner[1])/height;
+            tile.vertices.push_back(v);
+        }
+        geometry.append(texture,tile,[&](const FlashVertex& v){return viewport.point(v.x,v.y);});
+    }
+    geometry.flush();
+}
 }
 struct ScriptInterfaceDisplay::Impl {
     struct Slot {std::uint64_t generation=0;std::map<unsigned,Texture> textures;};
@@ -41,7 +79,12 @@ struct ScriptInterfaceDisplay::Impl {
         const auto band=layer==ScriptInterfaceDisplay::Layer::background?script::Interface::Layer::background:layer==ScriptInterfaceDisplay::Layer::foreground?script::Interface::Layer::foreground:script::Interface::Layer::all;
         GeometryBatch geometry(renderer);
         for(const auto& command:interface.compose(band)){
-            const auto& draw=command.geometry;geometry.append(draw.textured?slots[command.slot].textures.at(draw.texture).get():nullptr,draw);
+            const auto& draw=command.geometry;
+            auto* texture=draw.textured?slots[command.slot].textures.at(draw.texture).get():nullptr;
+            if(tutorial_backdrop(*interface.instance(command.slot),draw)){
+                geometry.flush();
+                render_tutorial_backdrop(renderer,texture,draw);
+            }else geometry.append(texture,draw);
         }
         geometry.flush();
     }

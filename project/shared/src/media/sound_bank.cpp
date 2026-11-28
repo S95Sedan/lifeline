@@ -246,6 +246,7 @@ bool SoundPlayback::cue_pending(std::uint64_t id)const{
 bool SoundPlayback::active(unsigned group,unsigned program,unsigned key)const{return impl_->bank.active(group,program,key);}
 bool SoundPlayback::contains(unsigned group,unsigned sequence)const{return impl_->bank.contains(group,sequence);}
 void SoundPlayback::advance(){impl_->advance();}
+void SoundPlayback::enable_output(){impl_->silent=false;}
 void SoundPlayback::reverb_preset(unsigned mode){impl_->reverb.preset(mode);}
 void SoundPlayback::reverb_depth(float depth){impl_->reverb.depth(depth);}
 void SoundPlayback::pause(bool paused){

@@ -130,6 +130,7 @@ void GameSession::advance(){
         camera_.end_scene();
         auto next=scene_result;
         const bool loaded_game=active_scene_==101;
+        constexpr auto japanese_kernel="script/scps/kernel.cb";
         // Data Load's UI process can finish with its fade/display suspension
         // still set. That transition state belongs to scene 101 and must not
         // cover the restored gameplay scene (software or hardware renderer).
@@ -168,7 +169,10 @@ void GameSession::advance(){
                 // a one-frame seated pose before the room worker resumes.
                 objects_.restore_actor_location(save_return_location_->first,save_return_location_->second,true,save_return_idle_);
             }
-            if(loading&&next==99){
+            // SCPS restores Complete Data and dispatches the recorded scene.
+            // The SLUS kernel alone resets progress and redirects 99 to 13.
+            if(loading&&next==99&&(voice_language_!=VoiceLanguage::japanese||
+                !resources_.japanese_scene(next)||!assets_.file_exists(japanese_kernel))){
                 // kernel.cb 2cf8..2d3c: Complete Data starts a new tale after
                 // the authored persistent-flag / health / ammo reset helper.
                 auto kernel=std::make_shared<script::Program>("kernel.cb",assets_.read(installed::program("kernel.cb")));
@@ -184,12 +188,6 @@ void GameSession::advance(){
                 // Permanent kernel resources (2ee4..2f88), normally prepared
                 // before the title: shared motion bank, weapon and muzzle art.
                 resources_.load("teru/riomot.a");resources_.load("teru/obj/sk118.a");resources_.load("teru/gunfire.a");
-                // kernel.cb fc..334 selects Rio's current model/animation bank
-                // from the restored story and completion flags before entry.
-                auto kernel=std::make_shared<script::Program>("kernel.cb",assets_.read(installed::program("kernel.cb")));
-                auto bindings=objects_.bindings();bindings.merge(script::resource_bindings(resources_));
-                script::State state;state.flags=process_->flags();state.integers[1]=next;
-                script::Runtime model(kernel,state,bindings,0xfc/4);model.run_until(0x334/4);
             }
             // kernel.cb a8..f4 captures the scene before loading the save UI.
             if(next==100){
@@ -225,15 +223,33 @@ void GameSession::advance(){
                 objects_.scene_entry()==std::array<std::int32_t,4>{16,0,1,7073}){
                 objects_.scene_entry({46,1,1,7073});pending_route_entry_heading_=true;
             }
+            const auto* regional=prepare_scene_edition(next);
+            const bool load_japanese=regional&&assets_.file_exists(japanese_kernel);
+            const auto restore_actor=[&]{
+                // Both kernels choose Rio's model and animation bank from the
+                // restored flags before entering a scene. SCPS has no SLUS
+                // costume branches.
+                const auto source=load_japanese?japanese_kernel:installed::program("kernel.cb");
+                const auto dialect=load_japanese?script::ScriptDialect::japanese:script::ScriptDialect::north_american;
+                auto kernel=std::make_shared<script::Program>("kernel.cb",assets_.read(source),dialect);
+                auto bindings=objects_.bindings();bindings.merge(script::resource_bindings(resources_));
+                bindings.emplace(676,script::Binding{0,1,[](const script::Invocation&){return script::Reply{};}});
+                script::State state;state.flags=process_->flags();state.integers[1]=next;
+                script::Runtime model(kernel,state,bindings,load_japanese?0xa4/4:0xfc/4);
+                model.run_until(load_japanese?0x200/4:0x334/4);
+            };
+            if(loaded_game&&!load_japanese)restore_actor();
             begin_scene_resources();
-            resources_.load("teru/cs/cs"+number+".a");
+            if(loaded_game&&load_japanese)restore_actor();
+            resources_.load(regional?regional->archive:"teru/cs/cs"+number+".a");
               objects_.begin_route_context();
               if(active_scene_==94&&next==37){
                   const auto entry=objects_.scene_entry();
                   if(entry==std::array<std::int32_t,4>{5,0,0,-1})objects_.lab_entry_route(18);
                   else if(entry==std::array<std::int32_t,4>{1,0,0,-1})objects_.lab_entry_route(1);
               }
-            scene_group_=process_->start_scene("entry_"+number+".cb");
+            scene_group_=regional?process_->start_scene(regional->program,script::ScriptDialect::japanese,regional->events):
+                                  process_->start_scene("entry_"+number+".cb");
             if(scene_group_<0)throw std::runtime_error("No worker available for next authored scene");
             active_scene_=next;
         }

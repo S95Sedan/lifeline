@@ -1,60 +1,78 @@
 #include "ui/navigator.hpp"
 #include "script/memory.hpp"
-#include "ui/font.hpp"
-#include "ui/menu_text.hpp"
 #include <algorithm>
 #include <execution>
 #include <numeric>
+#include <sstream>
 namespace lifeline {
-void Navigator::text_language(TextLanguage language){
-    if(text_language_==language)return;
-    text_language_=language;
-    if(language==TextLanguage::japanese)prepare_japanese_labels();
+namespace {
+std::shared_ptr<const AssetImage> map_image(const std::string& name,const Bytes& bytes){
+    if(bytes.size()<122||bytes[0]!='B'||bytes[1]!='M'||le16(bytes.data()+28)!=32||le32(bytes.data()+30)!=3)
+        throw std::runtime_error("Invalid installed map bitmap: "+name);
+    const unsigned w=le32(bytes.data()+18),h=le32(bytes.data()+22),offset=le32(bytes.data()+10);
+    if(!w||!h||w>4096||h>4096||std::uint64_t(offset)+std::uint64_t(w)*h*4>bytes.size())
+        throw std::runtime_error("Invalid map extent: "+name);
+    auto out=std::make_shared<AssetImage>(AssetImage{name,w,h,Bytes(std::size_t(w)*h*4)});
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+        auto* d=out->rgba.data()+(y*w+x)*4;
+        const auto* s=bytes.data()+offset+((h-y-1)*w+x)*4;
+        d[0]=s[2];d[1]=s[1];d[2]=s[0];d[3]=s[3];
+    }
+    return out;
 }
-void Navigator::prepare_japanese_labels(){
+}
+Navigator::Navigator(Resources& resources,std::function<void(int,int,int)> post)
+    :resources_(resources),post_(std::move(post)){
     const auto& assets=resources_.asset_directory();
-    if(japanese_labels_[0]||!images_[2]||!images_[4]||!Font::installed(assets))return;
-    if(images_[2]->width!=256||images_[2]->height!=367||images_[4]->width!=512||images_[4]->height!=29)return;
-    const Font font(assets);
-    const auto draw=[&](AssetImage& sheet,const char* caption,unsigned left,unsigned top,unsigned width,unsigned height){
-        const auto label=font.label(japanese_menu_text(caption),width,height,{30,246,223});
-        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x){
-            auto* destination=sheet.rgba.data()+(std::size_t(top+y)*sheet.width+left+x)*4;
-            const auto* pixel=label.rgba.data()+(std::size_t(y)*width+x)*4;
-            std::copy_n(pixel,3,destination);
-            destination[3]=pixel[3]/2;
-        }
-    };
-    auto sections=std::make_shared<AssetImage>(*images_[2]);
-    auto scene=std::make_shared<AssetImage>(*images_[4]);
-    draw(*sections,"SECTION",28,155,82,16);
-    constexpr const char* rows[]{"GUEST 1","GUEST 2","STAFF","SENIOR STAFF","OTHER","LABORATORY"};
-    for(unsigned row=0;row<std::size(rows);++row)draw(*sections,rows[row],18,188+row*17,103,17);
-    draw(*scene,"SCENE",9,3,82,22);
-    japanese_labels_={std::move(sections),std::move(scene)};
+    constexpr auto catalog="ui/maps/japanese/labels.tsv";
+    if(!assets.file_exists(catalog))return;
+    const auto bytes=assets.read(catalog);
+    std::istringstream input(std::string(bytes.begin(),bytes.end()));
+    std::string line;
+    if(!std::getline(input,line)||line!="LIFELINE_MAP_LABELS\t1")
+        throw std::runtime_error("Invalid map label catalog");
+    while(std::getline(input,line)){
+        std::istringstream row(line);
+        std::string member;
+        std::array<std::string,2> paths;
+        if(!std::getline(row,member,'\t')||!std::getline(row,paths[0],'\t')||
+           !std::getline(row,paths[1],'\t')||!row.eof()||!member.starts_with("map_")||member.size()>16||
+           paths[0].empty()||paths[1].empty()||!label_paths_.emplace(member,std::move(paths)).second)
+            throw std::runtime_error("Invalid map label catalog entry");
+    }
 }
 std::shared_ptr<const AssetImage> Navigator::image(const std::string& name){
     // The original member lookup walks loaded archive slots in load order.
     // Room archives intentionally repeat the shared map ring, so requiring a
     // globally unique member makes an ordinary room transition ambiguous.
     const auto* files=resources_.first_loaded_files(name);if(!files)return {};
-    for(const auto& file:*files)if(file.conversion=="rgba-bitmap-v1"||file.conversion=="map-bitmap-v1"){
-        const auto& b=*file.bytes;
-        if(b.size()<122||b[0]!='B'||b[1]!='M'||le16(b.data()+28)!=32||le32(b.data()+30)!=3)throw std::runtime_error("Invalid installed map bitmap: "+name);
-        const unsigned w=le32(b.data()+18),h=le32(b.data()+22),offset=le32(b.data()+10);
-        if(!w||!h||w>4096||h>4096||std::uint64_t(offset)+std::uint64_t(w)*h*4>b.size())throw std::runtime_error("Invalid map extent: "+name);
-        auto out=std::make_shared<AssetImage>(AssetImage{name,w,h,Bytes(std::size_t(w)*h*4)});
-        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){auto* d=out->rgba.data()+(y*w+x)*4;const auto* s=b.data()+offset+((h-y-1)*w+x)*4;d[0]=s[2];d[1]=s[1];d[2]=s[0];d[3]=s[3];}return out;
-    }
+    for(const auto& file:*files)if(file.conversion=="rgba-bitmap-v1"||file.conversion=="map-bitmap-v1")
+        return map_image(name,*file.bytes);
     throw std::runtime_error("Map resource needs installed bitmap conversion: "+name);
 }
 void Navigator::load(const script::Invocation& c){
-    auto next=images_;
+    decltype(images_) next{},japanese{};
+    const auto& assets=resources_.asset_directory();
+    const auto load_label=[&](unsigned slot,const std::string& name){
+        if(name.empty())return;
+        const auto paths=label_paths_.find(name.substr(0,16));
+        if(paths!=label_paths_.end()){
+            if(assets.file_exists(paths->second[0]))next[slot]=map_image(name,assets.read(paths->second[0]));
+            if(assets.file_exists(paths->second[1]))japanese[slot]=map_image(name,assets.read(paths->second[1]));
+        }
+        if(!next[slot])next[slot]=image(name);
+    };
     constexpr unsigned slots[]{0,1,5,6,7,8};
-    for(unsigned i=0;i<6;++i){const auto name=script::read_script_string(c,std::trunc(c.arguments[i])*4.f);next[slots[i]]=name.empty()?nullptr:image(name);}
-    for(unsigned i=0;i<3;++i)next[i+2]=image("map_0"+std::to_string(i+1)+".raw");
+    for(unsigned i=0;i<6;++i){
+        const auto name=script::read_script_string(c,std::trunc(c.arguments[i])*4.f);
+        if(slots[i]==5)load_label(slots[i],name);
+        else if(!name.empty())next[slots[i]]=image(name);
+    }
+    load_label(2,"map_01.raw");
+    next[3]=image("map_02.raw");
+    load_label(4,"map_03.raw");
     images_=std::move(next);
-    if(text_language_==TextLanguage::japanese)prepare_japanese_labels();
+    japanese_labels_=std::move(japanese);
     continuation_.fill({});
     // The guest-ring hall has two authored map sheets. The escape worker
     // continues beyond sheet one's bounds without executing the other
@@ -94,7 +112,7 @@ script::Bindings Navigator::bindings(){
     result.emplace(1028,Binding{13,0,[this](const Invocation& c){layout(c.arguments.subspan(6));load(c);message(34003);return Reply{false,0};}});
     result.emplace(1029,Binding{7,0,[this](const Invocation& c){layout(c.arguments);return Reply{false,0};}});
     result.emplace(1030,Binding{6,0,[this](const Invocation& c){load(c);return Reply{false,0};}});
-    result.emplace(1031,Binding{0,0,[this](const Invocation&){images_.fill({});continuation_.fill({});opacity_=0;visible(false);return Reply{false,0};}});
+    result.emplace(1031,Binding{0,0,[this](const Invocation&){images_.fill({});japanese_labels_.fill({});continuation_.fill({});opacity_=0;visible(false);return Reply{false,0};}});
     result.emplace(1032,Binding{1,0,[this](const Invocation& c){visible(c.arguments[0]!=0);return Reply{false,0};}});
     result.emplace(1033,Binding{0,0,[this](const Invocation&){return Reply{false,float(state_)};}});
     return result;
@@ -115,10 +133,11 @@ void Navigator::render(AssetImage& target,math::Vector4 actor)const{
     const float offset_y=(float(target.height)-448.f*scale)*.5f;
     std::vector<int> rows(target.height);std::iota(rows.begin(),rows.end(),0);
     static const auto brightness=[](){std::array<float,256> values{};for(unsigned i=0;i<values.size();++i)values[i]=float(i*76/128);return values;}();
+    const auto texture=[&](unsigned index)->const std::shared_ptr<const AssetImage>&{
+        return text_language_==TextLanguage::japanese&&japanese_labels_[index]?japanese_labels_[index]:images_[index];
+    };
     const auto sprite=[&](unsigned index,float cx,float cy,float w,float h,float alpha){
-        const auto& original=images_[index];
-        const auto& source=text_language_==TextLanguage::japanese&&japanese_labels_[0]&&(index==2||index==4)?
-            japanese_labels_[(index-2)/2]:original;
+        const auto& source=texture(index);
         if(!source)return;
         // A display rectangle may crop the texture or extend beyond its last
         // stored scanline (the authored 80S2rouka map is one row shorter).
@@ -151,6 +170,8 @@ void Navigator::render(AssetImage& target,math::Vector4 actor)const{
         for(unsigned k=0;k<3;++k){const float color=128.f+(k==2?(25.f-128.f)*(radius/10):0.f);d[k]=static_cast<unsigned char>(std::min(255.f,d[k]+color*a));}
     }
     sprite(2,106,249,140,367,opacity_);sprite(3,427,16,412,19,opacity_);sprite(4,498,45,272,29,opacity_);
-    sprite(5,536,45,191,25,opacity_*.5f);sprite(7,89,159,94,92,opacity_*.5f);sprite(6,89,159,94,92,opacity_*.5f*pulse_);sprite(8,106,304,109,103,opacity_*.5f);
+    const auto& room_label=texture(5);
+    sprite(5,536,45,float(room_label->width),float(room_label->height),opacity_*.5f);
+    sprite(7,89,159,94,92,opacity_*.5f);sprite(6,89,159,94,92,opacity_*.5f*pulse_);sprite(8,106,304,109,103,opacity_*.5f);
 }
 }

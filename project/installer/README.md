@@ -1,9 +1,11 @@
 # Lifeline installer
 
 A native Windows installer with a choice of Windows installation or a complete
-portable Linux/Steam Deck folder. It includes both native runtimes and one
-conversion recipe. It reads the player's **SLUS_208.48 Lifeline ISO** and converts
-its resources and movies into the chosen folder.
+portable Linux/Steam Deck folder. It includes both native runtimes and reads the
+player's **SLUS_208.48 Lifeline ISO** to create the base installation. Setup can
+also read **SCPS_150.38** to install the Japanese language pack. To add the pack
+to an existing installation, select the Japanese ISO and the same platform and
+destination used for the base game.
 
 The wizard starts with two selectable cards on a **Choose a version** page:
 **Windows installation** and **Steam Deck portable folder**. Disc selection,

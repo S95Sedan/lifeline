@@ -86,6 +86,7 @@ public:
     std::map<unsigned,FlashFont> fonts;
     std::map<unsigned,FlashText> texts;
     std::optional<unsigned> input_prompt_font;
+    std::optional<std::array<unsigned,2>> tutorial_message_fonts;
     std::map<unsigned,unsigned> title_menu_masks;
     std::optional<unsigned> title_exit_mask;
     std::optional<unsigned> title_exit_label;

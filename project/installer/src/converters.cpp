@@ -280,7 +280,9 @@ Converted voice_bank(View directory, View stream, std::span<const unsigned> sele
                 auto t = metadata + 16 + j * 20;
                 auto mouth = u32(directory, t), expression = u32(directory, t + 4),
                      duration = u32(directory, t + 8);
-                require(mouth <= 7 && expression <= 255 && duration && !u32(directory, t + 12) &&
+                // Service 8009 uses the word at +16 for weight. SCPS has
+                // authored keys with a nonzero unused word at +12.
+                require(mouth <= 7 && expression <= 255 && duration &&
                             std::isfinite(f32(directory, t + 16)),
                         "Invalid facial pose");
                 put32(track, expression * 8);
@@ -644,6 +646,18 @@ Converted font(View data) {
     return {{"atlas.bmp", rgba_bitmap(pixels, w, h * 2)}, {"font.tsv", bytes(rows.text)}};
 }
 std::string decode_sjis(View data) { return sjis(data); }
+Bytes indexed_map_bitmap(View indices, View palette, unsigned width, unsigned height) {
+    require(palette.size() == 1024 && indices.size() == std::uint64_t(width) * height,
+            "Invalid indexed map extent");
+    Bytes rgba;
+    rgba.reserve(indices.size() * 4);
+    for (auto index : indices) {
+        const auto entry = (index & ~24u) | ((index & 8u) << 1) | ((index & 16u) >> 1);
+        append(rgba, slice(palette, entry * 4, 4));
+    }
+    return rgba_bitmap(rgba, width, height);
+}
+
 Bytes convert_member(const std::string &conversion, View data, const Json &record) {
     if (conversion == "raw")
         return Bytes(data.begin(), data.end());
@@ -653,6 +667,27 @@ Bytes convert_member(const std::string &conversion, View data, const Json &recor
         return rgba_bitmap(data, record.at("width"), record.at("height"));
     if (conversion == "effect-index-bitmap-v1")
         return index_bitmap(data, record.at("width"), record.at("height"));
+    if (conversion == "speech-grammar-utf8-v1") {
+        const auto count = u32(data, 8), strings_end = u32(data, 12);
+        require(u32(data, 0) == 0x20504756 && u32(data, 4) == 0x30302e32 &&
+                    count && count <= 1024 && strings_end >= 16 + count * 16 && strings_end <= data.size(),
+                "Invalid Japanese command grammar");
+        auto output = bytes("LVGP");
+        put32(output, std::uint32_t(data.size()));
+        output.insert(output.end(), data.begin(), data.end());
+        // Keep original phrase keys and ordering. UTF-8 is only for matching
+        // the decoded WRD labels, never for calculating the midpoint key.
+        for (unsigned i = 0; i < count; ++i) {
+            const auto offset = 16 + i * 16;
+            const auto position = u32(data, offset + 8), extent = (u32(data, offset + 4) & 65535) * 8;
+            require(position >= 16 + count * 16 && position < strings_end && extent <= strings_end - position,
+                    "Invalid Japanese command phrase");
+            const auto text = extent ? sjis(slice(data, position, extent)) : std::string{};
+            put32(output, std::uint32_t(text.size()));
+            output.insert(output.end(), text.begin(), text.end());
+        }
+        return output;
+    }
     if (conversion == "speech-vocabulary-v1") {
         unsigned length = u32(data, 0), count = u32(data, 4);
         require(length >= 8 && length <= data.size() && count && count <= 4096, "Invalid speech word table");
@@ -715,6 +750,7 @@ Bytes convert_member(const std::string &conversion, View data, const Json &recor
         unsigned count = u32(data, 8);
         require(count <= 65536 && 16ull + count * 4ull <= data.size(), "Truncated interaction offsets");
         Rows rows;
+        const bool native_text = record.value("preserve_shift_jis", false);
         rows.row("LIFELINE_INTERACTIONS", 1);
         for (unsigned i = 0; i < count; ++i) {
             auto p = u32(data, 16 + i * 4),
@@ -729,7 +765,9 @@ Bytes convert_member(const std::string &conversion, View data, const Json &recor
             for (unsigned j = 0; j < 2; ++j) {
                 auto length = u32(data, p + 48 + j * 4);
                 require(cursor + length <= end, "Invalid interaction string");
-                rows.text += '\t' + escaped(sjis(slice(data, cursor, length)));
+                const auto field = slice(data, cursor, length);
+                const auto text = native_text ? std::string(field.begin(), std::find(field.begin(), field.end(), 0)) : sjis(field);
+                rows.text += '\t' + escaped(text);
                 cursor += length;
             }
             rows.text += '\n';

@@ -2,6 +2,7 @@
 #include "script/vectors.hpp"
 #include "script/memory.hpp"
 #include "core/state_archive.hpp"
+#include "media/voice_language.hpp"
 #include <stdexcept>
 #include <cmath>
 #include <limits>
@@ -14,9 +15,24 @@ unsigned worker_slot(float value){
     return unsigned(value);
 }
 }
-Process::Process(std::shared_ptr<const Program> program,EventTable events,Bindings bindings,Entry entry,std::function<void(std::string_view)> trace)
-    :program_(std::move(program)),events_(std::move(events)),bindings_(std::move(bindings)),trace_(std::move(trace)){
-    groups_.emplace(1,ScriptGroup{program_});group_names_.emplace(program_->name(),1);
+Process::Process(std::shared_ptr<const Program> program,EventTable events,Bindings bindings,Entry entry,std::function<void(std::string_view)> trace,
+                 std::map<std::string,std::map<std::uint32_t,std::uint32_t>> voice_continuations)
+    :program_(std::move(program)),events_(std::move(events)),bindings_(std::move(bindings)),trace_(std::move(trace)),
+     voice_continuations_(std::move(voice_continuations)){
+    groups_.emplace(1,ScriptGroup{program_});group_names_.emplace(std::pair{program_->name(),program_->dialect()},1);
+    for(const unsigned opcode:{715u,730u,751u,808u,818u}){
+        const auto binding=bindings_.find(opcode);
+        if(binding==bindings_.end())continue;
+        auto play=std::move(binding->second.invoke);
+        binding->second.invoke=[this,play=std::move(play)](const Invocation& call){
+            if(!recording_language_)return play(call);
+            auto request=call;
+            // Keep regional control flow latched on the worker. Choose the
+            // edition of each new bank cue, PCM stream, or movie at its start.
+            request.voice_language=*recording_language_;
+            return play(request);
+        };
+    }
     const auto bind=[&](unsigned opcode,Binding binding){if(!bindings_.emplace(opcode,std::move(binding)).second)throw std::invalid_argument("Cannot override script dispatcher operation");};
     // These individual original handlers only advance PC. This is not a
     // fallback for unknown opcodes; operand counts were recovered per handler.
@@ -35,7 +51,9 @@ Process::Process(std::shared_ptr<const Program> program,EventTable events,Bindin
     }});
     for(auto& [opcode,binding]:curves_.bindings())bind(opcode,std::move(binding));
     for(auto& [opcode,binding]:vector_bindings())bind(opcode,std::move(binding));
-    for(auto& [opcode,binding]:memory_bindings())bind(opcode,std::move(binding));
+    for(auto& [opcode,binding]:memory_bindings([this](const Invocation& c,unsigned destination,std::optional<unsigned> source,unsigned count){
+        if(memory_write_)memory_write_(c,destination,source,count);
+    }))bind(opcode,std::move(binding));
     // 12e788 writes bool(inline operand) to the shared process, not a worker.
     bind(365,{0,1,[this](const Invocation& c){scene_script_option_=c.operands[0]!=0;return Reply{};}});
     // 13feb8/13fef8/13ff48 share a process timer. 1003c4 increments it
@@ -51,9 +69,9 @@ Process::Process(std::shared_ptr<const Program> program,EventTable events,Bindin
     bind(136,{1,0,[this](const Invocation& c){
         const auto address=std::nearbyint(c.arguments[0]);
         if(!std::isfinite(address) || address<0 || double(address)>=c.program.size())throw std::runtime_error("Invalid script filename address");
-        return Reply{false,float(load_script(c.program.string(std::uint32_t(address))))};
+        return Reply{false,float(load_script(c.program.string(std::uint32_t(address)),c.program.dialect()))};
     }});
-    bind(137,{0,2,[this](const Invocation& c){const auto handle=load_script(c.program.string(c.operands[0]));current_state().integers[c.operands[1]]=handle;return Reply{};}});
+    bind(137,{0,2,[this](const Invocation& c){const auto handle=load_script(c.program.string(c.operands[0]),c.program.dialect());current_state().integers[c.operands[1]]=handle;return Reply{};}});
     bind(138,{0,1,[this](const Invocation& c){finish_group(std::bit_cast<std::int32_t>(c.operands[0]));return Reply{};}});
     bind(139,{0,1,[this](const Invocation& c){finish_group(current_state().integers[c.operands[0]]);return Reply{};}});
     bind(140,{0,1,[this](const Invocation& c){const auto found=groups_.find(current_state().integers[c.operands[0]]);if(found!=groups_.end())found->second.registered=false;return Reply{};}});
@@ -186,7 +204,12 @@ Process::Process(std::shared_ptr<const Program> program,EventTable events,Bindin
         const auto scene=input.word(),ticks=input.word();
         if(opcode==1120){
             const auto mode=c.arguments[1];if(!std::isfinite(mode)||mode<0||mode>=3)return Reply{false,-1.f};
-            if(int(mode)==1)return Reply{false,float(scene)};
+            if(int(mode)==1){
+                // A saved scene number can occur in the disc's location-name
+                // table even when the installed game cannot start that scene.
+                if(saved_scene_available_&&!saved_scene_available_(scene))return Reply{false,-1.f};
+                return Reply{false,float(scene)};
+            }
             if(int(mode)==2)return Reply{false,float(ticks)};
             throw std::runtime_error("Saved context header query requires the save-file service");
         }
@@ -212,14 +235,17 @@ Process::Process(std::shared_ptr<const Program> program,EventTable events,Bindin
     if(entry==Entry::startup)start(0,events_.startup());
 }
 const Program& Process::current_program() const {return *groups_.at(current_?workers_[*current_].group:default_group_).program;}
-std::int32_t Process::load_script(const std::string& name){
+std::int32_t Process::load_script(const std::string& name,ScriptDialect dialect){
     const auto slot=free_slot();if(slot<0)return -1;
-    if(!file_loader_)throw std::runtime_error("Installed script loader is not connected");
-    auto found=group_names_.find(name);
+    const auto& loader=dialect==ScriptDialect::japanese?japanese_scene_loader_:file_loader_;
+    if(!loader)throw std::runtime_error("Installed script loader is not connected");
+    const auto key=std::pair{name,dialect};
+    auto found=group_names_.find(key);
     std::int32_t handle;
     if(found==group_names_.end()){
-        auto program=std::make_shared<Program>(name,file_loader_(name));
-        handle=next_group_++;groups_.emplace(handle,ScriptGroup{std::move(program),0,false});group_names_.emplace(name,handle);
+        const auto regional=regional_voice_loader_?regional_voice_loader_(name,dialect):std::vector<std::uint8_t>{};
+        auto program=std::make_shared<Program>(name,loader(name),dialect,regional);
+        handle=next_group_++;groups_.emplace(handle,ScriptGroup{std::move(program),0,false});group_names_.emplace(key,handle);
     }else handle=found->second;
     auto& group=groups_.at(handle);
     if(!group.registered){
@@ -239,20 +265,21 @@ void Process::complete_scene(std::int32_t handle,std::int32_t result){
     for(unsigned slot=0;slot<workers_.size();++slot)if(workers_[slot].group==handle){stop(slot);if(slot==23)release_command_owner();}
     groups_.at(handle).result=result;
 }
-std::int32_t Process::start_scene(const std::string& name){
+std::int32_t Process::start_scene(const std::string& name,ScriptDialect dialect,const std::string& events){
     // kernel.cb pairs event-table operation 143 with each scene load (137).
     // A new scene archive load supplies pristine CB storage. Cached decoded
     // programs may survive, but script globals and allocations must not retain
     // the preceding visit's worker handles and initialization flags.
-    if(const auto found=group_names_.find(name);found!=group_names_.end()){
+    if(const auto found=group_names_.find({name,dialect});found!=group_names_.end()){
         auto& group=groups_.at(found->second);
         if(group_running(found->second))throw std::logic_error("Cannot restart a running scene");
         group.data=std::make_shared<std::map<std::uint32_t,float>>();
         group.arrays=std::make_shared<std::map<std::uint32_t,std::uint32_t>>();
     }
-    const auto handle=load_script(name);if(handle<0)return handle;
+    const auto handle=load_script(name,dialect);if(handle<0)return handle;
     const auto dot=name.rfind('.');
-    events_=EventTable(*groups_.at(handle).program,file_loader_(name.substr(0,dot)+".et"));
+    const auto& loader=dialect==ScriptDialect::japanese?japanese_scene_loader_:file_loader_;
+    events_=EventTable(*groups_.at(handle).program,loader(events.empty()?name.substr(0,dot)+".et":events));
     default_group_=handle;
     return handle;
 }
@@ -286,7 +313,8 @@ bool Process::restore_context(const std::string& name){
     restore_inventory_(inventory);flags_.restore(flags);scene_number_=std::bit_cast<std::int32_t>(scene);play_ticks_=ticks;
     return true;
 }
-void Process::start(unsigned slot,std::uint32_t address,std::optional<unsigned> event,std::optional<std::int32_t> group){
+void Process::start(unsigned slot,std::uint32_t address,std::optional<unsigned> event,std::optional<std::int32_t> group,
+                    std::optional<VoiceLanguage> inherited_language){
     auto& worker=workers_.at(slot);if(worker.runtime)throw std::logic_error("Script slot already running");
     // 13dde8 resets execution stacks but leaves the slot's local banks intact.
     worker.state.flags=flags_;worker.event=event;
@@ -294,7 +322,17 @@ void Process::start(unsigned slot,std::uint32_t address,std::optional<unsigned> 
     worker.messages.clear();
     worker.group=group.value_or(current_?workers_[*current_].group:default_group_);
     worker.state.data=groups_.at(worker.group).data;worker.state.arrays=groups_.at(worker.group).arrays;
-    worker.runtime=std::make_unique<Runtime>(groups_.at(worker.group).program,worker.state,bindings_,address);
+    const auto& program=groups_.at(worker.group).program;
+    const auto continuations=voice_continuations_.find(program->name());
+    // An identified event owns the preference through pauses, waits, and
+    // child workers. Scene startup workers may live for the entire room.
+    if(!inherited_language&&current_&&workers_[*current_].runtime)
+        inherited_language=workers_[*current_].runtime->sequence_language();
+    if(!inherited_language&&event)
+        inherited_language=japanese_voice_?VoiceLanguage::japanese:VoiceLanguage::english;
+    worker.runtime=std::make_unique<Runtime>(program,worker.state,bindings_,address,
+        continuations!=voice_continuations_.end()?&continuations->second:nullptr,&japanese_voice_,
+        inherited_language,&recording_language_);
     worker.running=true;
 }
 State& Process::current_state(){if(!current_)throw std::logic_error("No executing script worker");return workers_[*current_].state;}
@@ -357,15 +395,15 @@ void Process::replace(unsigned slot,std::uint32_t address,std::optional<unsigned
     stop(slot);
     start(slot,address,event);
 }
-unsigned Process::spawn(std::uint32_t address){
+unsigned Process::spawn(std::uint32_t address,std::optional<unsigned> event){
     // 13d630..13d688 scans slots 0..22. Slot 23 is reserved.
-    const auto slot=free_slot();if(slot>=0){if(current_==unsigned(slot))replace(unsigned(slot),address);else start(unsigned(slot),address);return unsigned(slot);}
+    const auto slot=free_slot();if(slot>=0){if(current_==unsigned(slot))replace(unsigned(slot),address,event);else start(unsigned(slot),address,event);return unsigned(slot);}
     throw std::runtime_error("No free original script worker slot");
 }
-unsigned Process::spawn_from(unsigned worker,std::uint32_t address){
-    const auto group=workers_.at(worker).group;const auto slot=free_slot();
+unsigned Process::spawn_from(unsigned worker,std::uint32_t address,std::optional<unsigned> event){
+    const auto& owner=workers_.at(worker);const auto slot=free_slot();
     if(slot<0)throw std::runtime_error("No free original script worker slot");
-    start(unsigned(slot),address,{},group);return unsigned(slot);
+    start(unsigned(slot),address,event,owner.group,owner.runtime?owner.runtime->sequence_language():std::nullopt);return unsigned(slot);
 }
 bool Process::battle_target_command_ready(std::int32_t group)const{
     const auto found=groups_.find(group);if(found==groups_.end())return true;
@@ -394,12 +432,12 @@ bool Process::post(unsigned slot,Message message){
 }
 unsigned Process::dispatch(unsigned event){
     const auto entry=events_.entry(event);if(!entry)throw std::runtime_error("Requested event has no authored entry");
-    const auto slot=spawn(*entry);workers_[slot].event=event;return slot;
+    return spawn(*entry,event);
 }
 unsigned Process::dispatch_from(unsigned worker,unsigned event){
     const auto entry=events_.entry(event);
     if(!entry)throw std::runtime_error("Analysis event has no authored entry in its originating script");
-    const auto slot=spawn_from(worker,*entry);workers_[slot].event=event;return slot;
+    return spawn_from(worker,*entry,event);
 }
 void Process::advance(){
     if(current_)throw std::logic_error("Recursive script process update");

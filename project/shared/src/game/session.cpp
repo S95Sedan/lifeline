@@ -10,6 +10,15 @@
 
 namespace lifeline {
 namespace {
+Bytes japanese_sequences(const AssetDirectory& assets,const std::string& name,
+                         script::ScriptDialect dialect=script::ScriptDialect::north_american){
+    const auto path=installed::japanese_sequences(name,dialect==script::ScriptDialect::japanese);
+    return assets.file_exists(path)?assets.read(path):Bytes{};
+}
+std::shared_ptr<script::Program> installed_program(const AssetDirectory& assets,const std::string& name){
+    return std::make_shared<script::Program>(name,assets.read(installed::program(name)),
+        script::ScriptDialect::north_american,japanese_sequences(assets,name));
+}
 std::uint32_t original_script_seed(){
     // 1aea30..1aeaa4 seeds registry 8010 from the PS2 CD clock's raw BCD
     // second and minute bytes. Only fall back to the free-running timer when
@@ -21,8 +30,8 @@ std::uint32_t original_script_seed(){
     return std::uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
 }
 }
-GameSession::GameSession(const AssetDirectory& assets,bool silent,Entry entry,const std::filesystem::path& user_directory,std::optional<std::uint32_t> script_seed,std::unique_ptr<SceneRenderer> renderer)
-    :assets_(assets),resources_(assets),program_(std::make_shared<script::Program>(entry==Entry::title?"entry_1004.cb":entry==Entry::save?"entry_100.cb":entry==Entry::load?"entry_101.cb":entry!=Entry::tutorial?"entry_013.cb":"entry_1000.cb",assets.read(installed::program(entry==Entry::title?"entry_1004.cb":entry==Entry::save?"entry_100.cb":entry==Entry::load?"entry_101.cb":entry!=Entry::tutorial?"entry_013.cb":"entry_1000.cb")))),
+GameSession::GameSession(const AssetDirectory& assets,bool silent,Entry entry,const std::filesystem::path& user_directory,std::optional<std::uint32_t> script_seed,std::unique_ptr<SceneRenderer> renderer,VoiceLanguage initial_language)
+    :assets_(assets),voice_language_(initial_language),resources_(assets),program_(installed_program(assets,entry==Entry::title?"entry_1004.cb":entry==Entry::save?"entry_100.cb":entry==Entry::load?"entry_101.cb":entry!=Entry::tutorial?"entry_013.cb":"entry_1000.cb")),
      objects_(resources_),collision_([this](int source,int part){return script::effect_attachment(objects_,camera_.current(),source,part);}),interface_(resources_),text_(assets),inventory_(resources_),script_random_(script_seed.value_or(original_script_seed())),voice_(resources_,silent),sound_(assets,resources_,silent),movies_(assets,silent),drawing_([this](unsigned handle)->const AssetImage&{return movies_.image(handle);}),
      effects_([this]{random_=random_*1103515245+12345;return random_&0x7fffffff;}),effect_resources_(resources_),
      effect_random_([]{const auto ticks=std::uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());return std::pair{std::uint32_t(ticks),std::uint32_t(ticks>>16)};}),
@@ -66,7 +75,8 @@ GameSession::GameSession(const AssetDirectory& assets,bool silent,Entry entry,co
         if(!base)throw std::runtime_error(std::string("Cannot locate installed executable: ")+SDL_GetError());
         storage_directory=std::filesystem::path(base)/"user";
     }
-    storage_.configure(resources_,storage_directory);
+    user_directory_=storage_directory;
+    storage_.configure(resources_,user_directory_);
     context_.on_language_reset([this]{speech_.clear_history();});
     messages_.on_microphone([this](bool value){speech_.unavailable_feedback_enabled(value);});
     messages_.on_reset([this]{microphone_assets_=true;analysis_assets_.message(34003);combat_panel_.message(34003);control_panel_.message(34003);inventory_panel_.message(34003);keyword_panel_.message(34003);navigator_.message(34003);});
@@ -129,11 +139,28 @@ GameSession::GameSession(const AssetDirectory& assets,bool silent,Entry entry,co
     sound_.movie_audio_closer([this](int handle){movies_.close_audio_channel(handle);});
     SceneCamera initial;initial.eye={0,0,0,1};initial.target={0,0,1,1};initial.up={0,1,0,0};initial.focal_pixels=544;camera_.initialize(initial);
     auto bindings=create_bindings();
-    process_=std::make_unique<script::Process>(program_,script::EventTable(*program_,assets.read(installed::program(entry==Entry::title?"entry_1004.et":entry==Entry::save?"entry_100.et":entry==Entry::load?"entry_101.et":entry!=Entry::tutorial?"entry_013.et":"entry_1000.et"))),bindings,script::Process::Entry::manual);
+    process_=std::make_unique<script::Process>(program_,script::EventTable(*program_,assets.read(installed::program(entry==Entry::title?"entry_1004.et":entry==Entry::save?"entry_100.et":entry==Entry::load?"entry_101.et":entry!=Entry::tutorial?"entry_013.et":"entry_1000.et"))),bindings,script::Process::Entry::manual,
+        std::function<void(std::string_view)>{},japanese_voice_continuations(assets));
     process_->inventory_checkpoint([this]{return inventory_.snapshot();},[this](std::span<const std::uint8_t> bytes){inventory_.restore(bytes);});
     process_->saved_inventory_query(script::Inventory::snapshot_value);
+    process_->saved_scene_available([this](std::uint32_t scene){
+        if(!scene||scene>INT32_MAX)return false;
+        if(resources_.japanese_scene(int(scene)))return true;
+        auto number=std::to_string(scene);
+        while(number.size()<3)number='0'+number;
+        return assets_.file_exists(installed::program("entry_"+number+".cb"))&&
+               assets_.file_exists(installed::program("entry_"+number+".et"));
+    });
     process_->context_storage([this](const std::string& name,Bytes bytes){resources_.store(name,std::move(bytes));},[this](const std::string& name){return resources_.stored(name);});
     process_->file_loader([this](const std::string& name){return *resources_.find_raw(name).bytes;});
+    process_->japanese_scene_loader([this](const std::string& name){return *resources_.find_raw(name).bytes;});
+    process_->regional_voice_loader([this](const std::string& name,script::ScriptDialect dialect){
+        return japanese_sequences(assets_,name,dialect);
+    });
+    process_->on_memory_write([this](const script::Invocation& c,unsigned destination,std::optional<unsigned> source,unsigned count){
+        interface_.observe_tutorial_write(c,destination,source,count);
+    });
+    voice_language(initial_language);
     inventory_panel_.flags(process_->flags());keyword_panel_.flags(process_->flags());
     analysis_assets_.connect(process_->flags(),[this](int t,int a,int b){messages_.post(t,a,b);},[this]{return camera_.current();},
         [this](unsigned type){command_modes_.overlay(2,true,true,int(type),0);const auto position=analysis_assets_.position(*interaction_.active(),type+2,camera_.current());if(position)control_panel_.message(34005,int(std::nearbyint(position->x)),int(std::nearbyint(position->y)));control_panel_.advance();},
@@ -147,10 +174,15 @@ GameSession::GameSession(const AssetDirectory& assets,bool silent,Entry entry,co
         // context and permanent startup banks exist but before loading the
         // selected scene. GameSession hosts that kernel loop natively, so
         // it must preserve the same boundary for every scene handoff.
+        const auto* regional=prepare_scene_edition(active_scene_);
         begin_scene_resources();
         if(entry==Entry::load)resources_.load("teru/cs/cs101.a");
         if(entry==Entry::save)resources_.load("teru/cs/cs100.a");
-        process_->spawn(0);
+        if(regional){
+            resources_.load(regional->archive);
+            scene_group_=process_->start_scene(regional->program,script::ScriptDialect::japanese,regional->events);
+            if(scene_group_<0)throw std::runtime_error("No worker available for original Japanese scene");
+        }else process_->spawn(0);
         // Debug entry advances the actual cinematic wait/cleanup without
         // real-time playback. All authored initialization still executes.
         if(entry==Entry::after_movie){
@@ -173,6 +205,29 @@ GameSession::GameSession(const AssetDirectory& assets,bool silent,Entry entry,co
     {script::Runtime runtime(program_,setup,bindings,0xfd08c/4);runtime.run_until(0xfd128/4);}
     {script::Runtime runtime(program_,setup,bindings,0x5f09c/4);runtime.run_until(0x5f1d0/4);}
     process_->spawn(0xf7a54/4);
+}
+void GameSession::voice_language(VoiceLanguage language){
+    voice_language_=language;
+    const auto active=regional_scene_available_
+        ?(authored_japanese_scene_?VoiceLanguage::japanese:VoiceLanguage::english):language;
+    voice_.language(language);
+    sound_.voice_language(language);
+    movies_.voice_language(language);
+    process_->japanese_voice(active==VoiceLanguage::japanese);
+    process_->recording_language(language);
+}
+const Resources::JapaneseScene* GameSession::prepare_scene_edition(int id){
+    const auto* regional=resources_.japanese_scene(id);
+    const bool japanese=regional&&(voice_language_==VoiceLanguage::japanese||
+        !assets_.file_exists(installed::program(regional->program)));
+    if(authored_japanese_scene_!=japanese){
+        resources_.japanese_scene_resources(japanese);
+        voice_.reset();
+        authored_japanese_scene_=japanese;
+    }
+    regional_scene_available_=regional!=nullptr;
+    voice_language(voice_language_);
+    return japanese?regional:nullptr;
 }
 void GameSession::begin_scene_resources(){
     if(scene_resource_checkpoint_)throw std::logic_error("Scene resource checkpoint is already active");
@@ -220,7 +275,7 @@ script::Bindings GameSession::create_bindings(){
     }
     bindings.merge(script_random_.bindings());
     bindings.merge(collision_.bindings());
-    bindings.merge(script::combat_target_bindings(combat_targets_,&combat_panel_));
+    bindings.merge(script::combat_target_bindings(combat_targets_,&combat_panel_,&resources_));
     bindings.merge(analysis_assets_.bindings());
     bindings.merge(effect_resources_.bindings());
     bindings.merge(live_effects_.bindings());

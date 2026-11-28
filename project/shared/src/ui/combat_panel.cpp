@@ -20,6 +20,19 @@ int CombatPanel::message(int message,int first,int second,bool expanded){
         std::array<std::unique_ptr<Panel>,7> next;
         const std::array<std::string,7> names{expanded?"bat02.cf":"bat01.cf","elg.cf","bat.cf","sl.cf","en.cf","en.cf","en.cf"};
         for(unsigned i=0;i<next.size();++i)next[i]=std::make_unique<Panel>(assets_.read("ui/combat/"+names[i]),names[i]);
+        std::optional<unsigned> japanese_font;
+        constexpr auto regional_panel="ui/combat/japanese/bat.cf";
+        if(assets_.file_exists(regional_panel)){
+            const FlashMovie regional(assets_.read(regional_panel),"bat.cf");
+            const auto text=std::find_if(regional.texts.begin(),regional.texts.end(),
+                [](const auto& field){return field.second.variable=="text_b0";});
+            if(text==regional.texts.end())throw std::runtime_error("Japanese combat panel is missing its part font");
+            auto& movie=next[2]->movie;
+            japanese_font=movie.textures.rbegin()->first+1;
+            movie.fonts.emplace(*japanese_font,regional.fonts.at(text->second.font));
+            movie.textures.emplace(*japanese_font,regional.textures.at(text->second.font));
+        }
+        japanese_target_font_=japanese_font;
         panels_=std::move(next);++generation_;targets_.reset();
         for(int i=0;i<3;++i){std::array<float,14> values{};values[4]=1;targets_.update(i,values);}
         auto& player=panels_[0]->player;
@@ -93,7 +106,7 @@ std::vector<CombatPanel::Draw> CombatPanel::compose(const SceneCamera& camera){
     if(targets_.enemy()>=0)marker(1,targets_.selected_marker(),true);
     for(unsigned i=0;i<3;++i)if(int(i)!=targets_.enemy()&&targets_.groups()[i].health>0)marker(4+i,targets_.markers()[i],false);
     append(0,0,4,1,1);
-    if(shown_){targets_.apply(panels_[2]->player);append(2,0,374,1,scale_);const auto p=targets_.selection_position();append(3,320+p[0],224+p[1],1,scale_);}
+    if(shown_){targets_.apply(panels_[2]->player,FlashTextAlignment::left,japanese_target_font_);append(2,0,374,1,scale_);const auto p=targets_.selection_position();append(3,320+p[0],224+p[1],1,scale_);}
     return out;
 }
 }

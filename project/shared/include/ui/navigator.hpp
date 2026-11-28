@@ -13,7 +13,8 @@ class Navigator {
     std::array<std::shared_ptr<const AssetImage>,9> images_;
     std::array<float,7> layout_{};
     std::array<std::shared_ptr<const AssetImage>,2> continuation_;
-    std::array<std::shared_ptr<const AssetImage>,2> japanese_labels_;
+    std::array<std::shared_ptr<const AssetImage>,9> japanese_labels_;
+    std::map<std::string,std::array<std::string,2>> label_paths_;
     TextLanguage text_language_=TextLanguage::english;
     float opacity_=0,pulse_=.3f,pulse_step_=.025f,timer_=0;
     int state_=0;
@@ -23,12 +24,11 @@ class Navigator {
     void load(const script::Invocation&);
     void layout(std::span<const float>);
     void visible(bool);
-    void prepare_japanese_labels();
 public:
-    void reset(){message(34003);images_.fill({});continuation_.fill({});}
+    void reset(){message(34003);images_.fill({});japanese_labels_.fill({});continuation_.fill({});}
     bool available()const{return bool(images_[0])&&bool(images_[1]);}
-    void text_language(TextLanguage);
-    Navigator(Resources& resources,std::function<void(int,int,int)> post):resources_(resources),post_(std::move(post)){}
+    void text_language(TextLanguage language){text_language_=language;}
+    Navigator(Resources& resources,std::function<void(int,int,int)> post);
     script::Bindings bindings();
     void message(int code);
     bool advance();

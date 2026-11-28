@@ -8,10 +8,12 @@ namespace lifeline {
 // Installed analysis records retain their authored group and callback IDs.
 class Interaction {
 public:
+    struct Text {std::string label,description;};
     struct Record {
         std::array<int,8> fields{};
         std::array<float,4> point{};
         std::string label,description;
+        std::optional<Text> japanese;
         unsigned event()const{return (unsigned(fields[6])>>16)&65535;}
         unsigned kind()const{return unsigned(fields[7])>>16;}
         unsigned control()const{return (unsigned(fields[7])&65535)+1;}
@@ -26,7 +28,7 @@ private:
 public:
     Interaction()=default;
     explicit Interaction(std::span<const unsigned char> table);
-    void load(std::span<const unsigned char> table);
+    void load(std::span<const unsigned char> table,std::span<const unsigned char> japanese={});
     const Record* available(int group,script::FlagBank&)const;
     std::vector<const Record*> eligible(int group,script::FlagBank&)const;
     void begin(int group,script::FlagBank&);
