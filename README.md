@@ -23,8 +23,10 @@ the same game systems, configurable controls, graphics options and local speech
 recognition. Steam Deck runs natively with OpenGL; Proton is not required.
 
 This repository contains the source code to build the game and its installer.
-You need your own North American **SLUS_208.48** Lifeline ISO for the base game.
-The optional Japanese language pack uses your **SCPS_150.38** Operator's Side ISO.
+The base game requires an ISO of your North American **Lifeline** PS2 disc
+(**SLUS-20848**, boot ID `SLUS_208.48`). The optional Japanese language pack
+uses an ISO of your Japanese **Operator's Side** PS2 disc
+(**SCPS-15038**, boot ID `SCPS_150.38`).
 Game data and disc images are not included.
 
 ## Screenshots
@@ -82,7 +84,8 @@ Run `build-installer.bat --no-pause` from a terminal to omit the final key promp
 1. On a Windows PC, run the installer from [Releases](https://github.com/S95Sedan/lifeline/releases)
    or run **`build/Installer.exe`** after building from source.
 2. Choose **Windows installation** or **Steam Deck portable folder**.
-3. Select your **SLUS_208.48 Lifeline ISO** and, optionally, your **SCPS_150.38 Operator's Side ISO**.
+3. Select your **SLUS-20848 Lifeline ISO**. You can also select your
+   **SCPS-15038 Operator's Side ISO** to add Japanese support during setup.
    The border around each disc field turns green when the image verifies. A red border and a
    message identify an invalid image or a disc selected in the wrong field. Choose a writable
    destination and complete the conversion.
@@ -95,19 +98,20 @@ converts your disc's resources and movies locally; it does not download game con
 ## Japanese language support
 
 To add Japanese audio and spoken commands to a current installation, select just
-the **SCPS_150.38** image and choose the existing game folder. Setup preserves
+the **SCPS-15038** image and choose the existing game folder. Setup preserves
 saves and settings. Use the same install type originally chosen for that folder.
 
 | Setting | What it changes |
 | --- | --- |
 | **Options → Display → Text Language** | Switch the menus between English and Japanese. The base installation supports both. The Japanese pack also supplies matching Japanese item and keyword descriptions. |
-| **Options → Audio → Voice Language** | Switch supported dialogue and movie audio. The pack covers 17,005 voice cues, 10 movie soundtracks, and the original Japanese attract trailer. |
+| **Options → Audio → Voice Language** | Switch dialogue, streamed speech, and movies. New rooms use the selected edition's script where available. |
 | **Options → Microphone → Command Language** | Switch recognition for the language you speak. The pack covers 23 compatible contexts, including tutorial practice and the cell door. |
 
 Each setting can be changed independently, including through **Pause → Settings**
-during play. Unmatched audio and unsupported command contexts use English. The
-opening movie after the tutorial uses English audio. The original Japanese
-release speaks English menu phrases when confirming title choices.
+during play. In-room voice switching covers verified responses. A cue without a
+verified counterpart can be silent after a switch. Unsupported command contexts
+use English. The original Japanese release uses English for title confirmations
+and tutorial narration.
 
 ## Steam Deck
 
